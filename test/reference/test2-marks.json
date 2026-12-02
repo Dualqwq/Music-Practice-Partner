@@ -1,0 +1,32 @@
+{
+  "page": 2,
+  "firstPrintedMeasure": 57,
+  "measureCount": 66,
+  "arcs": [
+    {"kind":"tie",  "start":{"measure":1,"event":1},  "end":{"measure":2,"event":1}},
+    {"kind":"tie",  "start":{"measure":3,"event":1},  "end":{"measure":4,"event":1}},
+    {"kind":"tie",  "start":{"measure":5,"event":1},  "end":{"measure":6,"event":1}},
+    {"kind":"slur", "start":{"measure":17,"event":1}, "end":{"measure":18,"event":1}},
+    {"kind":"slur", "start":{"measure":18,"event":2}, "end":{"measure":18,"event":7}},
+    {"kind":"slur", "start":{"measure":20,"event":1}, "end":{"measure":20,"event":4}},
+    {"kind":"slur", "start":{"measure":20,"event":5}, "end":{"measure":20,"event":7}},
+    {"kind":"slur", "start":{"measure":21,"event":1}, "end":{"measure":21,"event":2}},
+    {"kind":"slur", "start":{"measure":21,"event":3}, "end":{"measure":21,"event":5}},
+    {"kind":"slur", "start":{"measure":22,"event":4}, "end":{"measure":22,"event":5}},
+    {"kind":"slur", "start":{"measure":23,"event":4}, "end":{"measure":23,"event":6}},
+    {"kind":"slur", "start":{"measure":24,"event":2}, "end":{"measure":24,"event":3}},
+    {"kind":"slur", "start":{"measure":25,"event":1}, "end":{"measure":25,"event":2}},
+    {"kind":"slur", "start":{"measure":25,"event":3}, "end":{"measure":25,"event":7}},
+    {"kind":"tie",  "start":{"measure":61,"event":1}, "end":{"measure":62,"event":1}}
+  ],
+  "multiRests": [
+    {"firstMeasure":7,"count":2},
+    {"firstMeasure":27,"count":4}
+  ],
+  "glides": [
+    {"start":{"measure":20,"event":6}, "end":{"measure":20,"event":7}},
+    {"start":{"measure":21,"event":4}, "end":{"measure":21,"event":5}},
+    {"start":{"measure":22,"event":2,"graceBefore":true}, "end":{"measure":22,"event":2}},
+    {"start":{"measure":23,"event":1}, "end":{"measure":23,"event":3}}
+  ]
+}

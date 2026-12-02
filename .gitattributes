@@ -1,0 +1,6 @@
+android/gradlew text eol=lf
+*.pcm binary
+*.rgba binary
+*.so binary
+*.dll binary
+*.jar binary

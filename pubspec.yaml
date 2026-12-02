@@ -1,0 +1,33 @@
+name: xianyin
+description: 琴搭子 · Music-Practice-Partner
+publish_to: none
+version: 1.10.0+14
+environment:
+  sdk: ^3.11.0
+dependencies:
+  flutter:
+    sdk: flutter
+  flutter_localizations:
+    sdk: flutter
+  ffi: ^2.2.0
+  crypto: ^3.0.7
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+flutter:
+  uses-material-design: true
+  fonts:
+    - family: Bravura
+      fonts:
+        - asset: assets/engraving/Bravura.otf
+  assets:
+    - pubspec.yaml
+    - assets/models/
+    - assets/piano/
+    - assets/digits.json
+    - assets/practice.wav
+    - assets/notices.txt
+    - assets/engraving/OFL.txt
+    - assets/engraving/homr-LICENSE.txt
+    - assets/engraving/homr-LICENSE_FAQ.md.txt
