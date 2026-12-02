@@ -6,8 +6,22 @@ import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:xianyin/settings.dart';
 import 'package:xianyin/updates.dart';
+import 'package:xianyin/update_proxy.dart';
 
 void main() {
+  test('Windows update traffic respects HTTPS proxy and bypass rules', () {
+    final git = Uri.https('api.github.com', '/releases/latest');
+    expect(
+      manualUpdateProxy(git, 'http=plain:8000;https=secure:8888', '<local>'),
+      'PROXY secure:8888',
+    );
+    expect(
+      manualUpdateProxy(git, '127.0.0.1:7890', 'localhost;*.github.com'),
+      'DIRECT',
+    );
+    expect(manualUpdateProxy(git, 'http=plain:8000', ''), 'DIRECT');
+    expect(manualUpdateProxy(git, 'http://[::1]:8000', ''), 'PROXY [::1]:8000');
+  });
   final bytes = utf8.encode('release installer test data');
   final hash = sha256.convert(bytes).toString();
   final old = ReleaseVersion.parse('1.9.1+13');
@@ -22,6 +36,9 @@ void main() {
         {
           'state': 'uploaded',
           'name': updateAssetName(abi),
+          'id': 1700 + abi.hashCode.abs(),
+          'url':
+              'https://api.github.com/repos/$repository/releases/assets/${1700 + abi.hashCode.abs()}',
           'digest': 'sha256:$hash',
           'size': bytes.length,
           'browser_download_url':
@@ -30,6 +47,32 @@ void main() {
     ],
   };
   final name = updateAssetName(Abi.androidArm64);
+  test(
+    'cleanup removes installed archives and stale partials but retains active downloads',
+    () async {
+      final dir = await Directory.systemTemp.createTemp('mpp-cleanup-test-');
+      addTearDown(() => dir.delete(recursive: true));
+      final exe = updateAssetName(Abi.current());
+      final obsolete = File('${dir.path}/v1.9.1-$exe');
+      final partial = File('${dir.path}/v1.9.1-$exe.123-456.part');
+      final stale = File('${dir.path}/v1.10.0-$exe.1-2.part');
+      final other = File('${dir.path}/my-score.txt');
+      for (final f in [obsolete, partial, stale, other]) {
+        await f.writeAsString('test');
+      }
+      await stale.setLastModified(
+        DateTime.now().subtract(const Duration(days: 2)),
+      );
+      final updater = ReleaseUpdater(current, cacheDirectory: () async => dir);
+      await updater.cleanInstalledPackages();
+      expect(await obsolete.exists(), isFalse);
+      expect(await stale.exists(), isFalse);
+      expect(await partial.exists(), isTrue);
+      expect(await other.exists(), isTrue);
+      updater.dispose();
+    },
+    skip: !Platform.isWindows && !Platform.isAndroid,
+  );
   test(
     'uses the installed architecture and handles two-digit versions and stable tags',
     () {
@@ -65,7 +108,14 @@ void main() {
   test(
     'requires matching uploaded artifact, official URL, actual size and SHA-256',
     () {
-      for (final field in ['state', 'digest', 'size', 'browser_download_url']) {
+      for (final field in [
+        'state',
+        'digest',
+        'size',
+        'id',
+        'url',
+        'browser_download_url',
+      ]) {
         final r = release();
         (r['assets'] as List).first[field] = 'invalid';
         expect(() => ReleasePackage.newer(r, old, name), throwsFormatException);

@@ -7,6 +7,7 @@ import 'dart:typed_data';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import 'update_proxy.dart';
 
 const projectName = 'Music-Practice-Partner';
 const repository = 'Dualqwq/Music-Practice-Partner';
@@ -61,9 +62,16 @@ String updateAssetName(Abi abi) => switch (abi) {
 };
 
 class ReleasePackage {
-  const ReleasePackage(this.tag, this.name, this.url, this.size, this.sha);
+  const ReleasePackage(
+    this.tag,
+    this.name,
+    this.url,
+    this.apiUrl,
+    this.size,
+    this.sha,
+  );
   final String tag, name, sha;
-  final Uri url;
+  final Uri url, apiUrl;
   final int size;
   String get filename => '$tag-$name';
 
@@ -90,14 +98,21 @@ class ReleasePackage {
       r'^sha256:([0-9a-f]{64})$',
     ).firstMatch(asset['digest']?.toString() ?? '');
     final size = asset['size'];
+    final id = asset['id'];
+    if (id is! int || id <= 0) throw const FormatException('发布文件缺少有效的附件编号');
+    final apiUrl = Uri.https(
+      'api.github.com',
+      '/repos/$repository/releases/assets/$id',
+    );
     if (digest == null ||
         size is! int ||
         size <= 0 ||
         size > 2 * 1024 * 1024 * 1024 ||
+        Uri.tryParse(asset['url']?.toString() ?? '') != apiUrl ||
         Uri.tryParse(asset['browser_download_url']?.toString() ?? '') != url) {
       throw const FormatException('发布文件缺少可信的下载地址、大小或 SHA-256 校验值');
     }
-    return ReleasePackage(tag, name, url, size, digest[1]!);
+    return ReleasePackage(tag, name, url, apiUrl, size, digest[1]!);
   }
 }
 
@@ -162,7 +177,9 @@ enum UpdateStage {
 }
 
 class ReleaseUpdater extends ChangeNotifier {
-  ReleaseUpdater(this.installed);
+  ReleaseUpdater(this.installed, {Future<Directory> Function()? cacheDirectory})
+    : _cacheDirectory = cacheDirectory ?? _directory;
+  final Future<Directory> Function() _cacheDirectory;
   final ReleaseVersion installed;
   static const channel = MethodChannel('cn.xianyin/update');
   static final latest = Uri.https(
@@ -257,9 +274,43 @@ class ReleaseUpdater extends ChangeNotifier {
     throw const FormatException('GitHub 返回了不支持的下载重定向');
   }
 
+  static Future<void> _download(
+    HttpClient client,
+    ReleasePackage asset,
+    File file,
+    bool Function() active,
+    void Function(int) received,
+  ) async {
+    for (final route in [asset.apiUrl, asset.url]) {
+      if (!active()) return;
+      try {
+        final response = await _get(client, route);
+        if (response.statusCode != 200 ||
+            response.headers.contentType?.mimeType == 'application/json' ||
+            (response.contentLength >= 0 &&
+                response.contentLength != asset.size)) {
+          throw FormatException('GitHub 未返回完整安装包（HTTP ${response.statusCode}）');
+        }
+        await writeVerifiedPackage(
+          response.timeout(const Duration(seconds: 45)),
+          file,
+          asset,
+          received,
+          active,
+        );
+        return;
+      } on FileSystemException {
+        rethrow;
+      } on Exception {
+        if (!active() || route == asset.url) rethrow;
+        received(0);
+      }
+    }
+  }
+
   Future<void> cleanInstalledPackages() async {
     try {
-      final dir = await _directory();
+      final dir = await _cacheDirectory();
       if (!await dir.exists()) return;
       final name = updateAssetName(Abi.current());
       final pattern = RegExp(
@@ -270,13 +321,11 @@ class ReleaseUpdater extends ChangeNotifier {
       await for (final entry in dir.list(followLinks: false)) {
         if (entry is! File) continue;
         final match = pattern.firstMatch(entry.uri.pathSegments.last);
-        if (match != null &&
-            (ReleaseVersion.parse(match[1]!).compareTo(installed) <= 0 ||
-                (entry.path.endsWith('.part') &&
-                    DateTime.now()
-                            .difference(await entry.lastModified())
-                            .inDays >=
-                        1))) {
+        if (match == null) continue;
+        final obsolete = entry.path.endsWith('.part')
+            ? DateTime.now().difference(await entry.lastModified()).inDays >= 1
+            : ReleaseVersion.parse(match[1]!).compareTo(installed) <= 0;
+        if (obsolete) {
           await entry.delete();
         }
       }
@@ -292,6 +341,7 @@ class ReleaseUpdater extends ChangeNotifier {
     _automaticJob = automatic;
     _lastCheck = DateTime.now();
     final client = HttpClient()
+      ..findProxy = updateProxyLookup()
       ..connectionTimeout = const Duration(seconds: 15)
       ..userAgent = '$projectName/${installed.name}';
     _client = client;
@@ -326,7 +376,7 @@ class ReleaseUpdater extends ChangeNotifier {
         _state(UpdateStage.current, '已是最新正式版本。');
         return;
       }
-      final dir = await _directory();
+      final dir = await _cacheDirectory();
       if (!active()) return;
       package = asset;
       final file = File('${dir.path}/${asset.filename}');
@@ -337,23 +387,13 @@ class ReleaseUpdater extends ChangeNotifier {
           (await sha256.bind(file.openRead()).single).toString() == asset.sha;
       if (!active()) return;
       if (!cached) {
-        final data = await _get(client, asset.url);
-        if (data.statusCode != 200) {
-          throw FormatException('下载安装包失败（HTTP ${data.statusCode}）');
-        }
-        await writeVerifiedPackage(
-          data.timeout(const Duration(seconds: 45)),
-          file,
-          asset,
-          (bytes) {
-            final p = bytes / asset.size;
-            if (active() && p - progress >= .01) {
-              progress = p;
-              notifyListeners();
-            }
-          },
-          active,
-        );
+        await _download(client, asset, file, active, (bytes) {
+          final p = bytes / asset.size;
+          if (active() && (p < progress || p - progress >= .01)) {
+            progress = p;
+            notifyListeners();
+          }
+        });
       }
       if (!active()) return;
       _file = file;
