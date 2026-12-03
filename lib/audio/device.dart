@@ -26,7 +26,15 @@ abstract interface class MicrophoneInput {
   void closeMic();
 }
 
-class AudioDevice implements MicrophoneInput {
+abstract interface class ScoreAudioOutput {
+  Future<Directory> get scratch;
+  void play(String path, {double start = 0, double seconds = 0});
+  bool get playing;
+  void stop();
+  Future<String?> saveWave(String source);
+}
+
+class AudioDevice implements MicrophoneInput, ScoreAudioOutput {
   AudioDevice._();
   static final instance = AudioDevice._();
   static const channel = MethodChannel('cn.xianyin/files');
@@ -76,6 +84,7 @@ class AudioDevice implements MicrophoneInput {
   Future<Directory>? _session;
   int _audioVersion = 0;
   File? _tone;
+  @override
   Future<Directory> get scratch =>
       _session ??= Directory.systemTemp.createTemp('xianyin-session-');
 
@@ -120,6 +129,7 @@ class AudioDevice implements MicrophoneInput {
     }
   }
 
+  @override
   void play(String path, {double start = 0, double seconds = 0}) {
     _audioVersion++;
     _launch(path, start, seconds);
@@ -148,7 +158,9 @@ class AudioDevice implements MicrophoneInput {
     }
   }
 
+  @override
   bool get playing => _hasPlayback && _playing() != 0;
+  @override
   void stop() {
     _audioVersion++;
     _playbackWatcher?.cancel();
@@ -254,6 +266,7 @@ class AudioDevice implements MicrophoneInput {
     'xy_click_beat',
   );
 
+  @override
   Future<String?> saveWave(String source) async {
     if (Platform.isAndroid) {
       return channel.invokeMethod<String>('save', {'path': source});

@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:math';
 
 import 'package:crypto/crypto.dart';
@@ -182,9 +183,7 @@ class ScoreLibrary {
   static Future<String> imageOrigin(List<ImportedFile> images) async {
     final hashes = <String>[];
     for (final image in images) {
-      hashes.add(
-        (await sha256.bind(File(image.path).openRead()).single).toString(),
-      );
+      hashes.add(await _hashFile(image.path));
     }
     return 'images-${sha256.convert(utf8.encode(hashes.join('|')))}';
   }
@@ -194,30 +193,49 @@ class ScoreLibrary {
   Future<LibraryEntry?> locate(String id) =>
       _run((root) => _find(root, (e) => e.id == id));
 
-  Future<LibraryBook> open(String id) => _run((root) async {
-    final entry = await _existing(root, id);
+  Future<LibraryBook> open(String id) =>
+      _run((root) async => _open(root, await _existing(root, id)));
+
+  static Future<LibraryBook> _open(Directory root, LibraryEntry entry) async {
     final dir = Directory('${root.path}/${entry.path}');
     final file = File('${dir.path}/score.xianpu.txt');
-    final book = ScoreBook.decode(
-      await file.readAsString(),
-      restorePhoto: (name, data) {
-        final asset = data['asset'];
-        if (asset is! String || !_assetName.hasMatch(asset)) {
-          throw const FormatException('谱图文件名无效');
-        }
-        final source = ImportedFile('${dir.path}/$asset', name);
-        final draft = _readDraft(data['draft']);
-        return ScoreSheet(
-          source,
-          draft,
-          localDraft: data['local'] == null ? null : _readDraft(data['local']),
-        );
-      },
-    );
-    if (book == null) throw const FormatException('无法读取谱库中的乐谱');
+    final book = await _decodeBook(await file.readAsString(), dir.path);
     await file.setLastModified(DateTime.now());
     return (entry: entry, book: book);
-  });
+  }
+
+  static Future<ScoreBook> _decodeBook(String text, String directory) =>
+      Isolate.run(
+        () =>
+            ScoreBook.decode(
+              text,
+              restorePhoto: (name, data) {
+                final asset = data['asset'];
+                if (asset is! String || !_assetName.hasMatch(asset)) {
+                  throw const FormatException('谱图文件名无效');
+                }
+                final source = ImportedFile('$directory/$asset', name);
+                final draft = _readDraft(data['draft']);
+                return ScoreSheet(
+                  source,
+                  draft,
+                  localDraft: data['local'] == null
+                      ? null
+                      : _readDraft(data['local']),
+                );
+              },
+            ) ??
+            (throw const FormatException('无法读取谱库中的乐谱')),
+      );
+
+  static Future<String> _hashFile(String path) => Isolate.run(
+    () async => (await sha256.bind(File(path).openRead()).single).toString(),
+  );
+
+  static Future<String> _encodeBook(
+    ScoreBook book,
+    Map<ScoreSheet, Map<String, dynamic>> photos,
+  ) => Isolate.run(() => book.encode(photos: photos));
 
   static Future<LibraryEntry> _existing(Directory root, String id) async =>
       await _find(root, (e) => e.id == id) ??
@@ -273,7 +291,63 @@ class ScoreLibrary {
     String? id,
     String? origin,
     String? destination,
+  }) => _run(
+    (root) => _save(
+      root,
+      book,
+      title: title,
+      id: id,
+      origin: origin,
+      destination: destination,
+    ),
+  );
+
+  /// Resolve the destination by ID inside the same transaction as the append.
+  /// A removed destination leaves the recognized pages available as a new book.
+  Future<({LibraryBook saved, bool detached})> appendImages({
+    required String? id,
+    required ScoreBook incoming,
+    required ScoreBook? current,
+    required String title,
   }) => _run((root) async {
+    final entry = id == null ? null : await _find(root, (e) => e.id == id);
+    final detached = id != null && entry == null;
+    final base = detached
+        ? null
+        : current ?? (entry == null ? null : (await _open(root, entry)).book);
+    if (base != null && base.legacyDots != incoming.legacyDots) {
+      for (final page in incoming.pages) {
+        page.dotStyle ??= incoming.legacyDots;
+      }
+    }
+    final book = base == null
+        ? incoming
+        : ScoreBook(
+            [...base.pages, ...incoming.pages],
+            tonic: base.tonic,
+            bpm: base.bpm,
+            legacyDots: base.legacyDots,
+            range: base.range,
+            measureRange: base.measureRange,
+            display: base.display,
+          );
+    final result = await _save(
+      root,
+      book,
+      title: detached ? incoming.pages.first.name : title,
+      id: entry?.id,
+    );
+    return (saved: await _open(root, result), detached: detached);
+  });
+
+  static Future<LibraryEntry> _save(
+    Directory root,
+    ScoreBook book, {
+    required String title,
+    String? id,
+    String? origin,
+    String? destination,
+  }) async {
     if (id == null && origin != null) {
       final duplicate = await _find(root, (e) => e.origin == origin);
       if (duplicate != null) return duplicate;
@@ -330,7 +404,7 @@ class ScoreLibrary {
           asset = oldAsset;
         } else {
           final ext = file.name.split('.').last.toLowerCase();
-          final digest = await sha256.bind(src.openRead()).single;
+          final digest = await _hashFile(src.path);
           asset =
               '$digest.${['png', 'jpg', 'jpeg', 'webp', 'bmp', 'gif', 'heic'].contains(ext) ? ext : 'img'}';
           final dst = File('${dir.path}/$asset');
@@ -346,7 +420,7 @@ class ScoreLibrary {
             'local': _draft(page.localDraft),
         };
       }
-      await temp.writeAsString(book.encode(photos: photos), flush: true);
+      await temp.writeAsString(await _encodeBook(book, photos), flush: true);
       await temp.rename('${dir.path}/score.xianpu.txt');
       committed = true;
       if (previous == null) {
@@ -383,7 +457,7 @@ class ScoreLibrary {
         }
       }
     }
-  });
+  }
 
   static Future<void> _available(
     Directory root,

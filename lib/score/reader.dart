@@ -198,6 +198,27 @@ Future<ScoreDraft> readCloudPrintedMarks(
 }
 
 Future<ScoreDraft> readScoreImage(String path) async {
+  final pixels = await _readScorePixels(path);
+  final templates = await rootBundle.loadString('assets/digits.json');
+  final models = await AudioDevice.modelDirectory(
+    const ['staff-encoder', 'staff-decoder'],
+    const [52861122, 47356003],
+  );
+  return Isolate.run(
+    () => recognize(
+      pixels.rgba.materialize().asUint8List(),
+      pixels.width,
+      pixels.height,
+      templates,
+      staffModels: models,
+    ),
+  );
+}
+
+// Release the Flutter image and codec before loading models or analyzing the page.
+Future<({TransferableTypedData rgba, int width, int height})> _readScorePixels(
+  String path,
+) async {
   final buffer = await ui.ImmutableBuffer.fromFilePath(path);
   try {
     final descriptor = await ui.ImageDescriptor.encoded(buffer);
@@ -221,14 +242,11 @@ Future<ScoreDraft> readScoreImage(String path) async {
             pixels.offsetInBytes,
             pixels.lengthInBytes,
           );
-          final w = im.width,
-              h = im.height,
-              patterns = await rootBundle.loadString('assets/digits.json');
-          final models = await AudioDevice.modelDirectory(
-            const ['staff-encoder', 'staff-decoder'],
-            const [52861122, 47356003],
+          return (
+            rgba: TransferableTypedData.fromList([data]),
+            width: im.width,
+            height: im.height,
           );
-          return await _recognizeInBackground(data, w, h, patterns, models);
         } finally {
           frame.image.dispose();
         }
@@ -245,14 +263,6 @@ Future<ScoreDraft> readScoreImage(String path) async {
 
 ScoreDraft reconcileScoreReads(ScoreDraft cloud, ScoreDraft local) =>
     _chooseLayout(cloud, local);
-
-Future<ScoreDraft> _recognizeInBackground(
-  Uint8List data,
-  int w,
-  int h,
-  String patterns,
-  String models,
-) => Isolate.run(() => recognize(data, w, h, patterns, staffModels: models));
 
 class _Box {
   _Box(this.x, this.y);

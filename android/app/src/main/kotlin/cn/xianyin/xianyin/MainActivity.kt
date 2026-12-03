@@ -33,7 +33,9 @@ class MainActivity : FlutterActivity() {
                     result.success(null)
                     return@setMethodCallHandler
                 }
-                if (pending != null) {
+                val opensDialog = call.method in listOf("pick", "pickImages", "save") ||
+                    (call.method == "microphone" && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED)
+                if (pending != null && opensDialog) {
                     result.error("busy", "请先完成已打开的对话框", null)
                     return@setMethodCallHandler
                 }
