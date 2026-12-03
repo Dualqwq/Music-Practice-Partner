@@ -14,19 +14,17 @@ String staffBeatText(double beats) {
 
 const _naturalSemitones = [0, 2, 4, 5, 7, 9, 11];
 const _letters = 'CDEFGAB';
-final _absolutePitch = RegExp(r'^([A-Ga-g])([#b♯♭♮]?)([0-8])$');
+final _pitchLetters = RegExp(r'([A-Ga-g])(##|bb|[#b♯♭♮]?)([0-8])');
+final _numberedHead = RegExp(r'^([#b]?)([1-7])');
+typedef WrittenPitch = ({int degree, int accidental});
 
 int parseStaffPitch(String spelling) {
-  final m = _absolutePitch.firstMatch(spelling.trim());
-  if (m == null) throw FormatException('五线谱音名无效「$spelling」');
-  final pitch =
-      (int.parse(m[3]!) + 1) * 12 +
-      _naturalSemitones[_letters.indexOf(m[1]!.toUpperCase())] +
-      switch (m[2]) {
-        '#' || '♯' => 1,
-        'b' || '♭' => -1,
-        _ => 0,
-      };
+  final word = spelling.trim();
+  final m = _pitchLetters.matchAsPrefix(word);
+  if (m == null || m.end != word.length) {
+    throw FormatException('五线谱音名无效「$spelling」');
+  }
+  final pitch = Score._letterMidi(m[1]!, m[2]!, int.parse(m[3]!));
   if (pitch < 21 || pitch > 108) throw const FormatException('五线谱音高超出范围');
   return pitch;
 }
@@ -57,7 +55,7 @@ class StaffSignature {
   @override
   int get hashCode => Object.hash(clef, fifths, numerator, denominator);
   int get tonicClass => (7 * fifths) % 12;
-  String get tonicName => const [
+  static const _keys = [
     'Cb',
     'Gb',
     'Db',
@@ -73,7 +71,8 @@ class StaffSignature {
     'B',
     'F#',
     'C#',
-  ][fifths + 7];
+  ];
+  String get tonicName => _keys[fifths + 7];
   int get bottomDegree =>
       clef == StaffClef.treble ? 30 : 18; // E4 or G2 (C0 = 0).
   int alteration(int degree) {
@@ -88,23 +87,49 @@ class StaffSignature {
   static StaffSignature forTonic(int midi) => StaffSignature(
     fifths: const [0, -5, 2, -3, 4, -1, 6, 1, -4, 3, -2, 5][midi % 12],
   );
+
+  static StaffSignature? forKeyName(String? name) {
+    if (name == null || name.isEmpty) return null;
+    final key =
+        name[0].toUpperCase() +
+        name
+            .substring(1)
+            .replaceAll('♯', '#')
+            .replaceAll('♭', 'b')
+            .replaceFirst(RegExp(r'[0-8]$'), '');
+    final index = _keys.indexOf(key);
+    return index < 0 ? null : StaffSignature(fifths: index - 7);
+  }
+
   String spellDegree(int degree, int accidental) =>
-      '${_letters[degree % 7]}${accidental < 0
-          ? 'b'
-          : accidental > 0
-          ? '#'
-          : ''}${degree ~/ 7}';
-  ({int degree, int accidental}) written(int midi, [String? explicit]) {
-    final m = _absolutePitch.firstMatch(explicit ?? '');
-    if (m != null && parseStaffPitch(m[0]!) == midi) {
-      return (
-        degree: 7 * int.parse(m[3]!) + _letters.indexOf(m[1]!.toUpperCase()),
-        accidental: switch (m[2]) {
-          'b' || '♭' => -1,
-          '#' || '♯' => 1,
-          _ => 0,
-        },
-      );
+      '${_letters[degree % 7]}${(accidental < 0 ? 'b' : '#') * accidental.abs()}${degree ~/ 7}';
+
+  // Locate movable 1 on the staff, including C-flat across the B/C boundary.
+  int _tonicDegree(int tonic) {
+    final letter = _letters.indexOf(tonicName[0]);
+    final anchor = tonic - tonic % 12 + tonicClass;
+    final octave =
+        (anchor - _naturalSemitones[letter] - alteration(letter)) ~/ 12 - 1;
+    return 7 * octave + letter;
+  }
+
+  String tonicWithOctave(int tonic) => '$tonicName${_tonicDegree(tonic) ~/ 7}';
+
+  int tonicAtOctave(int octave) =>
+      Score._letterMidi(tonicName[0], tonicName.substring(1), octave);
+
+  WrittenPitch written(int midi, [String? explicit]) {
+    final m = _pitchLetters.matchAsPrefix(explicit ?? '');
+    if (m != null) {
+      final letter = _letters.indexOf(m[1]!.toUpperCase());
+      final accidental = Score._accidental(m[2]!);
+      final naturalC = midi - _naturalSemitones[letter] - accidental;
+      if (naturalC % 12 == 0) {
+        return (
+          degree: 7 * (naturalC ~/ 12 - 1) + letter,
+          accidental: accidental,
+        );
+      }
     }
     final oct = midi ~/ 12 - 1;
     var best = 100;
@@ -124,20 +149,51 @@ class StaffSignature {
     return result;
   }
 
-  List<String> spell(ScoreNote note) {
-    final marks = RegExp(
-      r'[A-Ga-g][#b♯♭♮]?[0-8]',
-    ).allMatches(note.notation ?? '').map((m) => m[0]!).toList();
+  WrittenPitch writtenFromSource(int midi, int tonic, String spelling) {
+    final m = _numberedHead.matchAsPrefix(spelling);
+    if (m != null && tonic % 12 == tonicClass) {
+      final step = int.parse(m[2]!) - 1, alt = Score._accidental(m[1]!);
+      final delta = midi - (tonic + _majorScale[step] + alt);
+      if (delta % 12 == 0) {
+        final degree = _tonicDegree(tonic) + step + 7 * (delta ~/ 12);
+        return (degree: degree, accidental: alteration(degree) + alt);
+      }
+    }
+    return written(midi, spelling);
+  }
+
+  List<WrittenPitch> writtenPitches(ScoreNote note) {
+    final pitches = note.pitches;
+    if (pitches.isEmpty) return const [];
+    final tonic = note.head?.tonic ?? 60 + tonicClass;
+    if (pitches.length == 1) {
+      return [writtenFromSource(pitches.single, tonic, note.label)];
+    }
+    // Chord voices are stored in ascending order; the author may enter them in any order.
+    final marks = _pitchLetters.allMatches(note.label).toList();
+    int pitchOf(RegExpMatch m) =>
+        Score._letterMidi(m[1]!, m[2]!, int.parse(m[3]!));
+    marks.sort((a, b) => pitchOf(a).compareTo(pitchOf(b)));
     return [
-      for (final p in note.pitches)
-        () {
-          final w = written(
-            p,
-            marks.where((s) => parseStaffPitch(s) == p).firstOrNull,
-          );
-          return spellDegree(w.degree, w.accidental);
-        }(),
+      for (var i = 0; i < pitches.length; i++)
+        written(pitches[i], marks.elementAtOrNull(i)?[0]),
     ];
+  }
+
+  List<String> spell(ScoreNote note) => [
+    for (final w in writtenPitches(note)) spellDegree(w.degree, w.accidental),
+  ];
+
+  ({int digit, int octave, int alteration}) numbered(
+    WrittenPitch pitch,
+    int tonic,
+  ) {
+    final steps = pitch.degree - _tonicDegree(tonic), index = steps % 7;
+    return (
+      digit: index + 1,
+      octave: (steps - index) ~/ 7,
+      alteration: pitch.accidental - alteration(pitch.degree),
+    );
   }
 
   Map<String, dynamic> toJson() => {

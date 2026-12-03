@@ -81,11 +81,23 @@ class ScoreSheet {
     for (final m in marks.entries)
       if (m.key.event != null) m.key.event!: m.value,
   };
+  static final _keyHeader = RegExp(
+    r'^\s*1\s*=\s*([A-Ga-g][#b♯♭]?[1-7]?)(?=\s|\||$)',
+  );
+
+  StaffSignature? get writtenSignature {
+    if (staff != null) return staff;
+    final header = _keyHeader.firstMatch(text);
+    if (header != null) return StaffSignature.forKeyName(header[1]);
+    final detected = StaffSignature.forKeyName(draft.tonic);
+    return manualTonic == null || manualTonic! % 12 == detected?.tonicClass
+        ? detected
+        : null;
+  }
+
   int effectiveTonic(int inherited) {
     final detected = draft.tonic ?? staff?.tonicName;
-    final header = RegExp(
-      r'^\s*1\s*=\s*[A-Ga-g][#b♯♭]?[1-7]?(?=\s|\||$)',
-    ).firstMatch(text);
+    final header = _keyHeader.firstMatch(text);
     if (header != null) return Score.parse('${header[0]} 1').notes.first.midi!;
     return manualTonic ??
         (detected == null
@@ -99,7 +111,7 @@ class ScoreSheet {
     legacyDots: dotStyle ?? legacy,
     allowUnknown: true,
     keepMarks: true,
-    staff: staff,
+    staff: writtenSignature,
     staffChanges: indexed(signatures),
     printedAccidentals: indexed(accidentals),
   );

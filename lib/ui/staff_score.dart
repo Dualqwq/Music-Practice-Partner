@@ -14,16 +14,6 @@ class NotationScope extends InheritedTheme {
       NotationScope(mode: mode, child: child);
 }
 
-List<({int degree, int accidental})> _staffWritten(
-  StaffSignature sig,
-  ScoreNote n,
-) {
-  final names = sig.spell(n), pitches = n.pitches;
-  return [
-    for (var i = 0; i < pitches.length; i++) sig.written(pitches[i], names[i]),
-  ];
-}
-
 const _staffGap = 8.0;
 
 class StaffAccidentalIcon extends StatelessWidget {
@@ -209,7 +199,20 @@ void _paintStaff(
         x = p.x,
         c = selected(g.mark) ? sea : ink;
     double dotBaseline = mid - _staffGap / 2;
-    if (g.positions.isEmpty) {
+    if (g.digit == '?') {
+      final question = TextPainter(
+        text: TextSpan(
+          text: '?',
+          style: TextStyle(fontSize: 22, color: c, backgroundColor: card),
+        ),
+        textDirection: TextDirection.ltr,
+      )..layout();
+      question.paint(
+        canvas,
+        Offset(x - question.width / 2, mid - question.height / 2),
+      );
+      question.dispose();
+    } else if (g.positions.isEmpty) {
       final glyph = d.base >= 4
           ? 0xe4e3
           : d.base >= 2
@@ -256,11 +259,13 @@ void _paintStaff(
         if (alt != null) {
           _musicSymbol(
             canvas,
-            alt < 0
-                ? 0xe260
-                : alt > 0
-                ? 0xe262
-                : 0xe261,
+            switch (alt) {
+              -2 => 0xe264,
+              -1 => 0xe260,
+              1 => 0xe262,
+              2 => 0xe263,
+              _ => 0xe261,
+            },
             x - 13 - 6.0 * signColumn,
             y,
             c,

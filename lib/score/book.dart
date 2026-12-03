@@ -361,7 +361,7 @@ class ScoreBook {
 // different staff positions. Beat units are quarter notes in every meter.
 Map<String, dynamic> _staffPage(ScoreSheet page, int tonic, bool legacy) {
   final key = tonic;
-  final sig = page.staff ?? StaffSignature.forTonic(key);
+  final sig = page.writtenSignature ?? StaffSignature.forTonic(key);
   final data = sig.toJson();
   try {
     data['measures'] = _staffBars(

@@ -247,18 +247,23 @@ class Score {
         key[2]!,
         key[3]!.isEmpty ? 4 : int.parse(key[3]!),
       );
+      staff ??=
+          StaffSignature.forKeyName('${key[1]}${key[2]}') ??
+          StaffSignature.forTonic(tonic);
     }
     final notes = <ScoreNote>[];
     final marks = <ScoreMark>[];
     final measures = <ScoreMeasure>[];
     var beat = 0.0;
     final token = RegExp(
-      r"([#b]?)([0-7])|([A-Ga-g])([#b]?)([0-8])|([Rr?-])|(\[([^\[\]\r\n|]+)\])",
+      r"([#b]?)([0-7])|([A-Ga-g])(##|bb|[#b]?)([0-8])|([Rr?-])|(\[([^\[\]\r\n|]+)\])",
     );
     final duration = RegExp(r'^:(\d+(?:\.\d+)?)(?:/(\d+))?');
     var i = key?.end ?? 0, measure = 1;
     var newMeasure = false;
     var currentStaff = staff, currentTonic = tonic;
+    final tonicOctave =
+        (staff ?? StaffSignature.forTonic(tonic))._tonicDegree(tonic) ~/ 7;
     while (i < text.length) {
       if (RegExp(r'[\s|]').hasMatch(text[i])) {
         if (text[i] == '|' && notes.isNotEmpty) newMeasure = true;
@@ -273,7 +278,7 @@ class Score {
       final change = text[i] == '-' ? null : staffChanges[notes.length];
       if (change != null) {
         currentStaff = change;
-        currentTonic = (tonic ~/ 12) * 12 + change.tonicClass;
+        currentTonic = change.tonicAtOctave(tonicOctave);
       }
       final before = text[i] == '{'
           ? _readGraceGroup(text, i, currentTonic, legacyDots)
@@ -447,11 +452,13 @@ class Score {
     return Score(notes, tonic: tonic, marks: marks, measures: measures);
   }
 
-  static int _accidental(String s) => s == '#'
-      ? 1
-      : s == 'b'
-      ? -1
-      : 0;
+  static int _accidental(String s) => switch (s) {
+    '##' => 2,
+    '#' || '♯' => 1,
+    'bb' => -2,
+    'b' || '♭' => -1,
+    _ => 0,
+  };
   static int _letterMidi(String letter, String accidental, int octave) {
     const steps = {'C': 0, 'D': 2, 'E': 4, 'F': 5, 'G': 7, 'A': 9, 'B': 11};
     return 12 * (octave + 1) +

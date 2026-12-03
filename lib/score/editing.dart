@@ -32,7 +32,7 @@ class ScoreEdits {
       legacyDots: legacy,
       allowUnknown: true,
       keepMarks: true,
-      staff: page.staff,
+      staff: page.writtenSignature,
       staffChanges: newSignatures,
     );
     final targets = _heads(after);
@@ -197,12 +197,37 @@ class ScoreEdits {
 
   /// Offset in diatonic staff positions, independent of enharmonic MIDI spelling.
   void pitch(int event, {int steps = 0, int? sign, bool chooseSign = false}) {
+    final s = score;
+    final next = previewPitch(
+      s,
+      event,
+      steps: steps,
+      sign: sign,
+      chooseSign: chooseSign,
+    );
+    replace(event, _token(s.notes[event], next.label, _heads(s)[event].beats));
+    if (next.printedAccidental case final forced?) {
+      page.accidentals[page.point(event)] = forced;
+    }
+  }
+
+  /// Project the edited note without changing the page or its review anchors.
+  ScoreNote previewPitch(
+    Score s,
+    int event, {
+    int steps = 0,
+    int? sign,
+    bool chooseSign = false,
+  }) {
     if (sign != null && sign.abs() > 1) {
       throw const FormatException('请选择升、降或还原记号');
     }
-    final s = score, n = s.notes[event], sig = signature(n);
+    final n = s.notes[event], sig = signature(n);
     final pitches = sig.spell(n);
-    final old = sig.written(n.midi ?? tonic, pitches.lastOrNull);
+    final old = sig.written(
+      n.midi ?? n.head?.tonic ?? tonic,
+      pitches.lastOrNull,
+    );
     final degree = old.degree + steps;
     final existing =
         n.printedAccidental ?? (n.head?.natural == true ? 0 : null);
@@ -232,9 +257,22 @@ class ScoreEdits {
     final head = pitches.length < 2
         ? pitch
         : '[${[...pitches.take(pitches.length - 1), pitch].join('+')}]';
-    replace(event, _token(n, head, _heads(s)[event].beats));
     final forced = chooseSign ? sign : existing;
-    if (forced != null) page.accidentals[page.point(event)] = forced;
+    return ScoreNote(
+      midi,
+      n.beats,
+      notation: head,
+      measure: n.measure,
+      lowerPitches: n.lowerPitches,
+      ornament: n.ornament,
+      staff: sig,
+      head: (
+        tonic: n.head?.tonic ?? tonic,
+        beats: n.head?.beats ?? n.beats,
+        natural: forced == 0,
+      ),
+      printedAccidental: forced,
+    );
   }
 
   void changeSignatures(
@@ -346,7 +384,7 @@ class ScoreEdits {
       [for (var i = 0; i < s.notes.length; i++) i],
       changed: {for (var i = first; i < end; i++) i},
     );
-    final initial = page.staff ?? StaffSignature.forTonic(tonic);
+    final initial = page.writtenSignature ?? StaffSignature.forTonic(tonic);
     if (meters && first == 0) page.joinsPreviousBar = beatOffset > 1e-8;
     var previous = initial;
     page.signatures.clear();

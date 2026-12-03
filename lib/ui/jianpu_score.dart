@@ -7,41 +7,20 @@ import '../audio/music.dart';
 import 'style.dart';
 part 'staff_score.dart';
 
-const _scale = [0, 2, 4, 5, 7, 9, 11];
-final _writtenDegree = RegExp(r'^([#b]?)([1-7])');
-
 ({String digit, String sign, int octave}) _printedPitch(
-  int pitch,
-  int tonic,
-  String spelling, {
+  StaffSignature key,
+  WrittenPitch pitch,
+  int tonic, {
   bool natural = false,
 }) {
-  final relative = pitch - tonic, pc = relative % 12;
-  final written = _writtenDegree.firstMatch(spelling);
-  var alteration = 0, degree = 0;
-  if (written != null) {
-    degree = int.parse(written[2]!) - 1;
-    alteration = switch (written[1]) {
-      '#' => 1,
-      'b' => -1,
-      _ => 0,
-    };
-  } else {
-    degree = _scale.indexOf(pc);
-    if (degree == -1) {
-      degree = spelling.contains('b')
-          ? _scale.indexWhere((n) => n > pc)
-          : _scale.lastIndexWhere((n) => n < pc);
-      alteration = pc - _scale[degree];
-    }
-  }
+  final degree = key.numbered(pitch, tonic);
   return (
-    digit: '${degree + 1}',
-    octave: (relative - _scale[degree] - alteration) ~/ 12,
-    sign: alteration > 0
-        ? '♯'
-        : alteration < 0
-        ? '♭'
+    digit: '${degree.digit}',
+    octave: degree.octave,
+    sign: degree.alteration > 0
+        ? '♯' * degree.alteration
+        : degree.alteration < 0
+        ? '♭' * -degree.alteration
         : natural
         ? '♮'
         : '',
@@ -62,6 +41,7 @@ class JianpuGlyph {
     this.barAfter, {
     this.ornament,
     this.tonic = 62,
+    required this.keySignature,
     this.graceStep = 18,
     this.staff,
     this.positions = const [],
@@ -75,6 +55,7 @@ class JianpuGlyph {
   final bool barAfter;
   final Ornament? ornament;
   final int tonic;
+  final StaffSignature keySignature;
   final double graceStep;
   final StaffSignature? staff;
   final List<int> positions;
@@ -133,19 +114,18 @@ class JianpuGlyph {
     var digit = mark.spelling.startsWith('?') ? '?' : '0',
         sign = '',
         octave = 0;
-    final pitches = score.notes[mark.event].pitches;
-    final tonic = score.notes[mark.event].head?.tonic ?? score.tonic;
-    final pitch = pitches.length > 1 && !mark.isHold
-        ? pitches.first
-        : mark.midi;
+    final note = score.notes[mark.event];
+    final tonic = note.head?.tonic ?? score.tonic;
+    final key = staff ?? note.staff ?? StaffSignature.forTonic(tonic);
+    final written = key.writtenPitches(note);
     if (mark.isHold) {
-      digit = score.notes[mark.event].midi == null ? '0' : '–';
-    } else if (pitch != null) {
+      digit = note.midi == null ? '0' : '–';
+    } else if (written.isNotEmpty) {
       final printed = _printedPitch(
-        pitch,
+        key,
+        written.first,
         tonic,
-        mark.spelling,
-        natural: score.notes[mark.event].head?.natural == true,
+        natural: written.length == 1 && note.head?.natural == true,
       );
       digit = printed.digit;
       octave = printed.octave;
@@ -202,34 +182,33 @@ class JianpuGlyph {
       barAfter,
       ornament: ornament,
       tonic: tonic,
+      keySignature: key,
       graceStep: graceStep,
       staff: staff,
       upperVoices: [
         if (!mark.isHold && staff == null)
-          for (final p in pitches.skip(1)) _printedPitch(p, tonic, ''),
+          for (var i = 1; i < written.length; i++)
+            _printedPitch(
+              key,
+              written[i],
+              tonic,
+              natural: i == written.length - 1 && note.head?.natural == true,
+            ),
       ],
       positions: staff == null
           ? const []
-          : [
-              for (final p in _staffWritten(staff, score.notes[mark.event]))
-                p.degree - staff.bottomDegree,
-            ],
+          : [for (final p in written) p.degree - staff.bottomDegree],
       accidentals: staff == null
           ? const []
           : [
-              for (final p in _staffWritten(staff, score.notes[mark.event]))
+              for (final p in written)
                 () {
                   final previous =
                       barAccidentals?[p.degree] ?? staff.alteration(p.degree);
                   barAccidentals?[p.degree] = p.accidental;
-                  final note = score.notes[mark.event];
                   if (!mark.isHold &&
-                      note.midi != null &&
                       note.printedAccidental != null &&
-                      staff
-                              .written(note.midi!, staff.spell(note).last)
-                              .degree ==
-                          p.degree) {
+                      p == written.last) {
                     return note.printedAccidental;
                   }
                   return previous == p.accidental ? null : p.accidental;
@@ -251,6 +230,7 @@ class JianpuLine {
   final List<({ScoreArc arc, int lane})> arcs;
   final List<PlacedGlyph> notes;
   final double y, height;
+  double staffY(int position) => y + _staffY(position);
 }
 
 class JianpuLayout {
@@ -542,7 +522,11 @@ class JianpuLinePainter extends CustomPainter {
           canvas.scale(g.graceStep / 18, 1);
           for (var j = 0; j < notes.length; j++) {
             final n = notes[j], dx = 10.0 + 18 * j;
-            final printed = _printedPitch(n.midi, g.tonic, n.spelling);
+            final printed = _printedPitch(
+              g.keySignature,
+              g.keySignature.writtenFromSource(n.midi, g.tonic, n.spelling),
+              g.tonic,
+            );
             final oct = printed.octave;
             if (printed.sign.isNotEmpty) letter(printed.sign, dx - 7, -3, 9);
             letter(printed.digit, dx, 0, 13);
@@ -640,6 +624,27 @@ class JianpuLinePainter extends CustomPainter {
             ..strokeWidth = 1.45
             ..color = pen.color,
         );
+      } else if (g.sign.length > 1) {
+        _musicSymbol(
+          canvas,
+          g.sign.startsWith('♯') ? 0xe263 : 0xe264,
+          sx - 1,
+          sy,
+          pen.color,
+          size: 25,
+          center: true,
+        );
+        if (g.sign.length > 2) {
+          _musicSymbol(
+            canvas,
+            g.sign.startsWith('♯') ? 0xe262 : 0xe260,
+            sx - 9,
+            sy,
+            pen.color,
+            size: 22,
+            center: true,
+          );
+        }
       } else if (g.sign == '♮') {
         stroke(sx - 2, sy - 7, sx - 2, sy + 4, 1.3);
         stroke(sx + 2, sy - 4, sx + 2, sy + 7, 1.3);
@@ -726,9 +731,10 @@ class JianpuLinePainter extends CustomPainter {
 /// address the score already parsed by the synthesizer.
 /// The same printed symbols appear in the score, endpoints and range timeline.
 class JianpuNoteSymbol extends StatelessWidget {
-  const JianpuNoteSymbol(this.note, {super.key, this.height = 40});
+  const JianpuNoteSymbol(this.note, {super.key, this.height = 40, this.mode});
   final ScoreNote note;
   final double height;
+  final ScoreDisplay? mode;
 
   static JianpuLine lineFor(ScoreNote note, {bool staffMode = false}) {
     final spelling = note.label;
@@ -783,13 +789,36 @@ class JianpuNoteSymbol extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final row = lineFor(note, staffMode: NotationScope.isStaff(context));
+    final staffMode = mode == null
+        ? NotationScope.isStaff(context)
+        : mode == ScoreDisplay.staff;
+    final row = lineFor(note, staffMode: staffMode);
     final width = row.notes.single.bounds.width;
+    final glyph = row.notes.single.glyph;
+    String degree(String digit, String sign, int octave) {
+      final register = switch (octave) {
+        0 => '',
+        1 => '高音',
+        -1 => '低音',
+        > 1 => '高 $octave 个八度',
+        _ => '低 ${-octave} 个八度',
+      };
+      return '$register$sign$digit';
+    }
+
+    final reading = note.midi == null
+        ? (glyph.digit == '?' ? '待辨音' : '休止符')
+        : staffMode
+        ? glyph.keySignature.spell(note).join('、')
+        : [
+            degree(glyph.digit, glyph.sign, glyph.octave),
+            for (final v in glyph.upperVoices)
+              degree(v.digit, v.sign, v.octave),
+          ].join('、');
     return Semantics(
-      label: note.midi == null
-          ? '休止符，${note.beats} 拍'
-          : '${note.pitches.map(noteName).join('、')}，${note.beats} 拍 ${row.notes.first.glyph.ornamentsLabel}'
-                .trimRight(),
+      label:
+          '${staffMode ? '五线谱' : '简谱'}，$reading，${note.beats} 拍 ${glyph.ornamentsLabel}'
+              .trimRight(),
       child: ExcludeSemantics(
         child: SizedBox(
           height: row.notes.first.glyph.staff == null ? height : height * 1.25,

@@ -16,6 +16,9 @@ enum _Scope { line, page, selection }
 
 typedef _Row = ({int page, JianpuLine line, double top, double inset});
 
+String _pitchLabel(String spelling) =>
+    spelling.replaceAll('#', '♯').replaceAll('b', '♭');
+
 class ScoreEditorPage extends StatefulWidget {
   const ScoreEditorPage({
     super.key,
@@ -48,6 +51,7 @@ class _ScoreEditorPageState extends State<ScoreEditorPage> {
   SheetArc? selectedArc;
   int? finger, origin, fixed;
   int previewSteps = 0;
+  ScoreNote? pitchPreview;
   bool moved = false, scrolling = false;
   Offset down = Offset.zero, pointer = Offset.zero;
   Timer? autoScroll;
@@ -170,7 +174,15 @@ class _ScoreEditorPageState extends State<ScoreEditorPage> {
         bottom = top + r.inset + r.line.height * scale;
     final h = scroll.position.viewportDimension;
     if (top < scroll.offset || bottom > scroll.offset + h) {
-      scroll.jumpTo((top - 6).clamp(0, scroll.position.maxScrollExtent));
+      var target = top - 6;
+      if (bottom - top > h) {
+        final head = r.line.notes.firstWhere(
+          (p) => p.glyph.mark.event == local,
+        );
+        final pitchY = r.line.staffY(head.glyph.positions.lastOrNull ?? 4);
+        target = top + r.inset + pitchY * scale - h / 2;
+      }
+      scroll.jumpTo(target.clamp(0, scroll.position.maxScrollExtent));
     }
   }
 
@@ -291,6 +303,7 @@ class _ScoreEditorPageState extends State<ScoreEditorPage> {
     down = pointer = e.localPosition;
     moved = false;
     previewSteps = 0;
+    pitchPreview = null;
     origin = hit(down);
     fixed = null;
     scrolling = origin == null;
@@ -330,9 +343,25 @@ class _ScoreEditorPageState extends State<ScoreEditorPage> {
     if (scrolling) {
       shiftScroll(pointer.dy - at.dy);
     } else if (tool == _Tool.pitch) {
-      setState(
-        () => previewSteps = (-delta.dy / (4 * scale)).round().clamp(-42, 42),
-      );
+      final steps = (-delta.dy / (4 * scale)).round().clamp(-42, 42);
+      if (steps != previewSteps) {
+        ScoreNote? projected;
+        if (steps != 0) {
+          try {
+            projected = edits[pageIndex].previewPitch(
+              scores[pageIndex],
+              local,
+              steps: steps,
+            );
+          } on FormatException {
+            // The note would cross a chord voice or the playable pitch range.
+          }
+        }
+        setState(() {
+          previewSteps = steps;
+          pitchPreview = projected;
+        });
+      }
     } else {
       moveRange(hit(at, nearest: true)!);
       autoScroll ??= Timer.periodic(const Duration(milliseconds: 24), (_) {
@@ -360,6 +389,7 @@ class _ScoreEditorPageState extends State<ScoreEditorPage> {
     finger = null;
     origin = null;
     previewSteps = 0;
+    pitchPreview = null;
     if (from == null || scrolling) {
       setState(() {});
       return;
@@ -641,6 +671,10 @@ class _ScoreEditorPageState extends State<ScoreEditorPage> {
   Widget build(BuildContext context) {
     final n = scores[pageIndex].notes[local],
         sig = edits[pageIndex].signature(n);
+    final preview = pitchPreview;
+    final previewPosition = preview == null
+        ? null
+        : sig.writtenPitches(preview).last.degree - sig.bottomDegree;
     final count = anchors.values.where((n) => n.reason != null).length;
     Widget action(String text, IconData icon, VoidCallback? fn) =>
         TextButton.icon(
@@ -736,6 +770,7 @@ class _ScoreEditorPageState extends State<ScoreEditorPage> {
                           finger = null;
                           origin = null;
                           previewSteps = 0;
+                          pitchPreview = null;
                         });
                       },
                       onPointerSignal: (e) {
@@ -857,19 +892,14 @@ class _ScoreEditorPageState extends State<ScoreEditorPage> {
                                                   ),
                                                 ),
                                               ),
-                                          if (m != null && previewSteps != 0)
+                                          if (m != null &&
+                                              previewPosition != null)
                                             Positioned(
                                               left: m.x - 5,
                                               top:
-                                                  r.line.y +
-                                                  (4 -
-                                                          (m
-                                                                  .glyph
-                                                                  .positions
-                                                                  .lastOrNull ??
-                                                              0) -
-                                                          previewSteps) *
-                                                      4 -
+                                                  r.line.staffY(
+                                                    previewPosition,
+                                                  ) -
                                                   3,
                                               child: Container(
                                                 width: 10,
@@ -899,17 +929,18 @@ class _ScoreEditorPageState extends State<ScoreEditorPage> {
               ),
             ),
             const Divider(height: 1),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(12, 6, 12, 7),
+            _EditorControls(
               child: Column(
                 children: [
                   Text(
-                    '第 ${pageIndex + 1} 页 · 第 ${n.measure} 小节 · ${n.midi == null ? '休止或待辨音' : sig.spell(n).join('+')}  ${sig.numerator}/${sig.denominator} · ${sig.tonicName} 调',
+                    '第 ${pageIndex + 1} 页 · 第 ${n.measure} 小节 · ${sig.numerator}/${sig.denominator} · 1 = ${_pitchLabel(sig.tonicWithOctave(n.head?.tonic ?? edits[pageIndex].tonic))}',
+                    textAlign: TextAlign.center,
                     style: const TextStyle(
                       color: sea,
                       fontWeight: FontWeight.w600,
                     ),
                   ),
+                  _SelectedNoteReadings(pitchPreview ?? n, sig),
                   if (tool == _Tool.pitch) ...[
                     const Text(
                       '点音后上下拖动改音高，点下方记号改升降。',
@@ -1040,6 +1071,73 @@ class _ScoreEditorPageState extends State<ScoreEditorPage> {
           ],
         ),
       ),
+    );
+  }
+}
+
+class _EditorControls extends StatelessWidget {
+  const _EditorControls({required this.child});
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => ConstrainedBox(
+    constraints: BoxConstraints(
+      maxHeight: MediaQuery.sizeOf(context).height * .48,
+    ),
+    child: SingleChildScrollView(
+      primary: false,
+      padding: const EdgeInsets.fromLTRB(12, 6, 12, 7),
+      child: child,
+    ),
+  );
+}
+
+class _SelectedNoteReadings extends StatelessWidget {
+  const _SelectedNoteReadings(this.note, this.signature);
+  final ScoreNote note;
+  final StaffSignature signature;
+
+  @override
+  Widget build(BuildContext context) {
+    final names = signature.spell(note);
+    final caption = names.isEmpty
+        ? (note.label.startsWith('?') ? '待辨音' : '休止符')
+        : names.map(_pitchLabel).join(' · ');
+    Widget reading(ScoreDisplay mode, String label) => Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(label, style: const TextStyle(fontSize: 13, color: muted)),
+        const SizedBox(width: 6),
+        ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 136),
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            child: JianpuNoteSymbol(note, mode: mode, height: 43),
+          ),
+        ),
+        if (mode == ScoreDisplay.staff) ...[
+          const SizedBox(width: 6),
+          Flexible(
+            child: Text(
+              caption,
+              style: const TextStyle(
+                fontSize: 15,
+                fontWeight: FontWeight.w600,
+                color: ink,
+              ),
+            ),
+          ),
+        ],
+      ],
+    );
+    return Wrap(
+      spacing: 20,
+      alignment: WrapAlignment.center,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        reading(ScoreDisplay.numbered, '简谱'),
+        reading(ScoreDisplay.staff, '五线谱'),
+      ],
     );
   }
 }

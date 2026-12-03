@@ -18,7 +18,7 @@ part 'photo_marks.dart';
 List<RegExpMatch> scoreTokens(String text) {
   final header = RegExp(r'^\s*1\s*=\s*[A-Ga-g][#b♯♭]?[1-7]?').firstMatch(text);
   return RegExp(
-    r"""(?:\{[^{}|\r\n]*\}[ \t]*)?(?:\[[A-Ga-g0-8#b♯♭♮+ ]+\]|[#b♯♭♮]?[0-7]|[A-Ga-g][#b♯♭♮]?[0-8]|[Rr?])(?:\\?_|[/.,'′’·＿，])*(?::\d+(?:\.\d+)?(?:/\d+)?)?(?:~(?:tr|mord|lower|turn|颤音|上波音|下波音|回音))?(?:>\{[^{}|\r\n]*\})?""",
+    r"""(?:\{[^{}|\r\n]*\}[ \t]*)?(?:\[[A-Ga-g0-8#b♯♭♮+ ]+\]|[#b♯♭♮]?[0-7]|[A-Ga-g](?:##|bb|[#b♯♭♮]?)[0-8]|[Rr?])(?:\\?_|[/.,'′’·＿，])*(?::\d+(?:\.\d+)?(?:/\d+)?)?(?:~(?:tr|mord|lower|turn|颤音|上波音|下波音|回音))?(?:>\{[^{}|\r\n]*\})?""",
   ).allMatches(text, header?.end ?? 0).toList();
 }
 

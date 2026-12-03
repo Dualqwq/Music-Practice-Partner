@@ -25,7 +25,7 @@ const _majorScale = [0, 2, 4, 5, 7, 9, 11];
   if (close < 0) throw const FormatException('倚音组缺少右花括号');
   final group = text.substring(open + 1, close);
   final token = RegExp(
-    r"([#b]?)([1-7])([.,']*)|([A-Ga-g])([#b]?)([0-8])([.,']*)",
+    r"([#b]?)([1-7])([.,']*)|([A-Ga-g])(##|bb|[#b]?)([0-8])([.,']*)",
   );
   final pitches = <GracePitch>[];
   for (var i = 0; i < group.length;) {
