@@ -16,6 +16,7 @@ import 'jianpu_score.dart';
 import 'score_range.dart';
 import 'score_review.dart';
 import 'score_library_page.dart';
+import 'score_editor.dart';
 import 'style.dart';
 
 class ScorePage extends StatefulWidget {
@@ -64,13 +65,6 @@ class _ScorePageState extends State<ScorePage> with WidgetsBindingObserver {
   final editorFocus = FocusNode();
   final sourcePanel = ExpansibleController();
   final reviewKey = GlobalKey();
-  void _editFullPage() {
-    sourcePanel.expand();
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) editorFocus.requestFocus();
-    });
-  }
-
   ScoreSheet? get sheet => sheets.isEmpty ? null : sheets[page];
   ImportedFile? get picture => sheet?.file;
   ScoreDraft? get imageDraft => sheet?.draft;
@@ -158,39 +152,39 @@ class _ScorePageState extends State<ScorePage> with WidgetsBindingObserver {
         for (var i = 0; i < sheets.length; i++) {
           final current = sheets[i];
           pageOffsets.add(all.length);
-          final key = current.draft.tonic ?? current.staff?.tonicName;
-          if (key != null) useTonic = Score.parse('1=$key 1').notes.first.midi!;
-          useTonic = current.manualTonic ?? useTonic;
-          final header = RegExp(
-            r'^\s*1\s*=\s*[A-Ga-g][#b♭♯]?[1-7]?(?=\s|\||$)',
-          ).firstMatch(current.text);
-          if (header != null) {
-            useTonic = Score.parse('${header.group(0)} 1').notes.first.midi!;
-          }
+          useTonic = current.effectiveTonic(useTonic);
           pageKeys.add(useTonic);
           try {
-            final section = Score.parse(
-              current.text,
-              tonic: useTonic,
-              legacyDots: legacyDots,
-              keepMarks: true,
-              allowUnknown: true,
-              staff: current.staff,
-            );
+            final section = current.read(useTonic, legacyDots);
             pageScores.add(section);
             if (section.marks.any((m) => m.spelling.startsWith('?'))) {
               invalid ??= '第 ${i + 1} 页还有未辨认的音符，请先校对问号';
             }
             final eventOffset = all.length;
-            bars.addAll(
-              section.measures.map(
-                (b) => ScoreMeasure(
-                  b.first + eventOffset,
-                  b.end + eventOffset,
-                  b.fromBeat + beatsSoFar,
-                  b.toBeat + beatsSoFar,
+            final joined = current.joinsPreviousBar && bars.isNotEmpty;
+            if (joined) {
+              final prior = bars.removeLast(), next = section.measures.first;
+              bars.add(
+                ScoreMeasure(
+                  prior.first,
+                  next.end + eventOffset,
+                  prior.fromBeat,
+                  beatsSoFar + next.toBeat,
                 ),
-              ),
+              );
+              lastMeasure--;
+            }
+            bars.addAll(
+              section.measures
+                  .skip(joined ? 1 : 0)
+                  .map(
+                    (b) => ScoreMeasure(
+                      b.first + eventOffset,
+                      b.end + eventOffset,
+                      b.fromBeat + beatsSoFar,
+                      b.toBeat + beatsSoFar,
+                    ),
+                  ),
             );
             beatsSoFar += section.beats;
             all.addAll(
@@ -203,6 +197,7 @@ class _ScorePageState extends State<ScorePage> with WidgetsBindingObserver {
                   ornament: n.ornament,
                   lowerPitches: n.lowerPitches,
                   staff: n.staff,
+                  printedAccidental: n.printedAccidental,
                   measure: n.measure + lastMeasure,
                 ),
               ),
@@ -402,6 +397,97 @@ class _ScorePageState extends State<ScorePage> with WidgetsBindingObserver {
     }
   }
 
+  void _afterScoreEdit() {
+    update(() {
+      if (cursor != null && !sheet!.notes.contains(cursor)) cursor = null;
+      editorText = sheet!.text;
+      editor.value = TextEditingValue(text: editorText);
+      _parse();
+    });
+  }
+
+  Future<void> _openScoreEditor([int? event]) async {
+    if (busy) return;
+    final pages = _snapshot().pages;
+    var key = tonic;
+    for (var i = 0; i < pages.length; i++) {
+      try {
+        key = pages[i].effectiveTonic(key);
+        pages[i].read(key, legacyDots);
+      } on FormatException catch (e) {
+        tell(context, '第 ${i + 1} 页 · ${e.message}');
+        return;
+      }
+    }
+    if (sheets.isEmpty) {
+      update(() {
+        sheets.addAll(pages);
+        page = 0;
+        _parse();
+      });
+    }
+    _stop();
+    final initial =
+        event ??
+        (cursor == null ? null : sheet!.eventAt(cursor!)) ??
+        pageScores[page]?.marks
+            .where((m) => m.end > editor.selection.start)
+            .firstOrNull
+            ?.event ??
+        0;
+    await Navigator.push<void>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => ScoreEditorPage(
+          pages: sheets,
+          tonic: tonic,
+          legacy: legacyDots,
+          initialPage: page,
+          initialEvent: initial,
+          onChanged: _afterScoreEdit,
+        ),
+      ),
+    );
+  }
+
+  Future<void> _saveWholeScore() async {
+    if (busy) return;
+    final snapshot = _snapshot();
+    final result = await showDialog<({String name, String path})>(
+      context: context,
+      builder: (_) => SaveWholeScoreDialog(
+        library,
+        snapshot.pages.length,
+        initialName: activeBook == null ? textName : '${activeBook!.name} · 整谱',
+        initialPath: activeBook?.parent ?? '',
+      ),
+    );
+    if (result == null || !mounted) return;
+    setState(() => busy = true);
+    try {
+      await _persist();
+      final entry = await library.save(
+        snapshot,
+        title: result.name,
+        destination: result.path,
+      );
+      final loaded = await library.open(entry.id!);
+      if (mounted) {
+        _display(loaded.book, loaded.entry, firstPage: 0);
+        tell(
+          context,
+          '已将 ${snapshot.pages.length} 页合为「${entry.name}」，保存到${entry.parent.isEmpty ? '谱库根目录' : entry.parent}',
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        tell(context, e is FormatException ? e.message : '保存整谱失败 · $e');
+      }
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
   void _selectBars(NoteRange value) {
     if (busy || score == null || value == barWindow) return;
     update(() {
@@ -506,6 +592,33 @@ class _ScorePageState extends State<ScorePage> with WidgetsBindingObserver {
     } else if (sheet!.notes.isNotEmpty) {
       focusNote(sheet!.notes.first);
     }
+    if (cursor != null) unawaited(_openScoreEditor());
+  }
+
+  void _replaceEvidence(ScoreSheet old, ScoreSheet replacement) {
+    for (final p in sheets.where((p) => p != old)) {
+      for (final arc in p.arcs.where((a) => a.end.page == old).toList()) {
+        final index = arc.end.event;
+        int? target;
+        if (old.text == replacement.text) {
+          target = index;
+        } else if (index != null) {
+          final box = old.notes
+              .where((n) => old.eventAt(n) == index)
+              .firstOrNull
+              ?.box;
+          final anchor = box == null || box.isEmpty
+              ? null
+              : replacement.notes.where((n) => n.box == box).firstOrNull;
+          if (anchor != null) target = replacement.eventAt(anchor);
+        }
+        p.arcs.remove(arc);
+        if (target != null) {
+          p.arcs.add(SheetArc(arc.start, replacement.point(target), arc.kind));
+        }
+      }
+    }
+    sheets[page] = replacement;
   }
 
   Future<void> cloudPage() async {
@@ -547,7 +660,7 @@ class _ScorePageState extends State<ScorePage> with WidgetsBindingObserver {
         final next = current.withCloud(result);
         previousCloud.remove(current);
         previousCloud[next] = current;
-        sheets[page] = next;
+        _replaceEvidence(current, next);
         editorText = next.text;
         editor.text = editorText;
         selection = null;
@@ -623,14 +736,32 @@ class _ScorePageState extends State<ScorePage> with WidgetsBindingObserver {
       final start = append ? sheets.length : 0;
       late ScoreBook book;
       if (text != null) {
+        final imported = ScoreBook.decode(text);
         book =
-            ScoreBook.decode(text) ??
+            imported ??
             ScoreBook(
               [ScoreSheet.fromText(files.first.name, text)],
               tonic: tonic,
               bpm: bpm,
               legacyDots: false,
             );
+        if (append) {
+          if (imported != null) {
+            book.pages.first.manualTonic ??= book.pages.first.effectiveTonic(
+              book.tonic,
+            );
+          }
+          for (final p in book.pages) {
+            if (book.legacyDots != legacyDots) p.dotStyle ??= book.legacyDots;
+          }
+          book = ScoreBook(
+            [...sheets, ...book.pages],
+            tonic: tonic,
+            bpm: bpm,
+            legacyDots: legacyDots,
+            display: display,
+          );
+        }
       } else {
         final pages = <ScoreSheet>[if (append) ...sheets];
         for (var i = 0; i < files.length; i++) {
@@ -860,6 +991,24 @@ class _ScorePageState extends State<ScorePage> with WidgetsBindingObserver {
       if (n == null || busy) return;
       final start = n.start, end = n.end;
       final original = editorText.substring(start, end);
+      final event = current?.eventAt(n);
+      if (event != null && visibleScore != null) {
+        try {
+          ScoreEdits(
+            current!,
+            pageKeys[page],
+            legacyDots,
+          ).replace(event, value);
+          if (n.alternative == value && value != original) {
+            n.alternative = original;
+          }
+          _afterScoreEdit();
+          if (current.notes.contains(n)) focusNote(n);
+        } on FormatException catch (e) {
+          tell(context, e.message);
+        }
+        return;
+      }
       if (n.alternative == value && value != original) n.alternative = original;
       editor.value = TextEditingValue(
         text: editorText.replaceRange(start, end, value),
@@ -931,6 +1080,11 @@ class _ScorePageState extends State<ScorePage> with WidgetsBindingObserver {
                   spacing: 8,
                   runSpacing: 8,
                   children: [
+                    FilledButton.icon(
+                      onPressed: busy ? null : () => _openScoreEditor(),
+                      icon: const Icon(Icons.draw_outlined, size: 18),
+                      label: const Text('乐谱修改器'),
+                    ),
                     OutlinedButton.icon(
                       onPressed: busy ? null : _browseLibrary,
                       icon: const Icon(Icons.library_music_outlined, size: 18),
@@ -957,6 +1111,24 @@ class _ScorePageState extends State<ScorePage> with WidgetsBindingObserver {
                         icon: const Icon(Icons.post_add_outlined, size: 18),
                         label: const Text('追加谱页'),
                       ),
+                    if (sheets.isNotEmpty)
+                      OutlinedButton.icon(
+                        onPressed: busy
+                            ? null
+                            : () => import(false, append: true),
+                        icon: const Icon(Icons.playlist_add, size: 18),
+                        label: const Text('追加文字谱'),
+                      ),
+                    OutlinedButton.icon(
+                      onPressed: busy || editorText.trim().isEmpty
+                          ? null
+                          : _saveWholeScore,
+                      icon: const Icon(
+                        Icons.create_new_folder_outlined,
+                        size: 18,
+                      ),
+                      label: const Text('合为整谱入库'),
+                    ),
                     OutlinedButton.icon(
                       onPressed:
                           busy || (sheets.isEmpty && editorText.trim().isEmpty)
@@ -1003,9 +1175,10 @@ class _ScorePageState extends State<ScorePage> with WidgetsBindingObserver {
                               ? null
                               : () {
                                   update(() {
-                                    sheets[page] = previousCloud.remove(
+                                    _replaceEvidence(
                                       current,
-                                    )!;
+                                      previousCloud.remove(current)!,
+                                    );
                                     cursor = null;
                                     editorText = sheet!.text;
                                     editor.text = editorText;
@@ -1099,6 +1272,20 @@ class _ScorePageState extends State<ScorePage> with WidgetsBindingObserver {
                       pageCount: sheets.length,
                       enabled: !busy,
                       onSelect: selectOnPage,
+                      onOpenEditor: () => _openScoreEditor(),
+                      onPitchDrag: (event, steps) {
+                        try {
+                          ScoreEdits(
+                            current,
+                            pageKeys[page],
+                            legacyDots,
+                          ).pitch(event, steps: steps);
+                          _afterScoreEdit();
+                        } on FormatException catch (e) {
+                          tell(context, e.message);
+                        }
+                      },
+                      onAccidental: (event) => _openScoreEditor(event),
                       onChange: replaceReading,
                       onConfirm: () => nextReview(approve: true),
                       onSkip: pending > (cursor!.reason == null ? 0 : 1)
@@ -1196,7 +1383,7 @@ class _ScorePageState extends State<ScorePage> with WidgetsBindingObserver {
                                 start: r.start + offset,
                                 end: r.end + offset,
                               )),
-                              onEdit: editorFocus.requestFocus,
+                              onEdit: () => _openScoreEditor(),
                               enabled: !busy,
                             )
                           else if (editorText.trim().isNotEmpty)
@@ -1264,8 +1451,11 @@ class _ScorePageState extends State<ScorePage> with WidgetsBindingObserver {
                               start: offset + r.start,
                               end: offset + r.end,
                             )),
-                            onEdit: () => _editFullPage(),
-                            onNoteSelected: (m) => selectOnPage(m.event),
+                            onEdit: () => _openScoreEditor(),
+                            onNoteSelected: (m) {
+                              selectOnPage(m.event);
+                              unawaited(_openScoreEditor(m.event));
+                            },
                             pendingEvents: pendingEvents,
                             enabled: !busy,
                           );

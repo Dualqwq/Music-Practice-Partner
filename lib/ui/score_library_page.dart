@@ -65,7 +65,7 @@ class _ScoreLibraryPageState extends State<ScoreLibraryPage> {
       } else if (item != null && action == '移动') {
         final destination = await showDialog<String>(
           context: context,
-          builder: (_) => _MoveDialog(widget.library, item),
+          builder: (_) => LibraryFolderDialog(widget.library, item: item),
         );
         if (destination == null) return;
         await widget.library.relocate(item, destination);
@@ -233,24 +233,116 @@ class _ScoreLibraryPageState extends State<ScoreLibraryPage> {
   );
 }
 
-class _MoveDialog extends StatefulWidget {
-  const _MoveDialog(this.library, this.item);
+class LibraryFolderDialog extends StatefulWidget {
+  const LibraryFolderDialog(
+    this.library, {
+    super.key,
+    this.item,
+    this.initial = '',
+  });
   final ScoreLibrary library;
-  final LibraryEntry item;
+  final LibraryEntry? item;
+  final String initial;
   @override
-  State<_MoveDialog> createState() => _MoveDialogState();
+  State<LibraryFolderDialog> createState() => _MoveDialogState();
 }
 
-class _MoveDialogState extends State<_MoveDialog> {
-  String path = '';
-  late Future<List<LibraryEntry>> items = widget.library.children('');
+class SaveWholeScoreDialog extends StatefulWidget {
+  const SaveWholeScoreDialog(
+    this.library,
+    this.pageCount, {
+    super.key,
+    required this.initialName,
+    required this.initialPath,
+  });
+  final ScoreLibrary library;
+  final int pageCount;
+  final String initialName, initialPath;
+  @override
+  State<SaveWholeScoreDialog> createState() => _SaveWholeScoreDialogState();
+}
+
+class _SaveWholeScoreDialogState extends State<SaveWholeScoreDialog> {
+  late String name = widget.initialName, path = widget.initialPath;
+  String? error;
+  Future<void> finish() async {
+    try {
+      final valid = ScoreLibrary.validTitle(name);
+      final entries = await widget.library.children(path);
+      if (entries.any((e) => e.name.toLowerCase() == valid.toLowerCase())) {
+        throw const FormatException('此文件夹已有同名乐谱或文件夹，请更换名称');
+      }
+      if (mounted) Navigator.pop(context, (name: valid, path: path));
+    } on FormatException catch (e) {
+      if (mounted) setState(() => error = e.message);
+    } catch (e) {
+      if (mounted) setState(() => error = '读取文件夹失败 · $e');
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: const Text('合为整谱入库'),
+    content: SingleChildScrollView(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text('按当前顺序将 ${widget.pageCount} 页保存为一份可连续演奏和编辑的乐谱。'),
+          const SizedBox(height: 14),
+          TextFormField(
+            initialValue: name,
+            autofocus: true,
+            maxLength: 100,
+            decoration: InputDecoration(labelText: '整谱名称', errorText: error),
+            onChanged: (v) {
+              name = v;
+              if (error != null) setState(() => error = null);
+            },
+            onFieldSubmitted: (_) => finish(),
+          ),
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: const Icon(Icons.folder_outlined),
+            title: Text(path.isEmpty ? '谱库根目录' : path.replaceAll('/', ' / ')),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () async {
+              final dest = await showDialog<String>(
+                context: context,
+                builder: (_) =>
+                    LibraryFolderDialog(widget.library, initial: path),
+              );
+              if (mounted && dest != null) {
+                setState(() {
+                  path = dest;
+                  error = null;
+                });
+              }
+            },
+          ),
+        ],
+      ),
+    ),
+    actions: [
+      TextButton(
+        onPressed: () => Navigator.pop(context),
+        child: const Text('取消'),
+      ),
+      FilledButton(onPressed: finish, child: const Text('保存整谱')),
+    ],
+  );
+}
+
+class _MoveDialogState extends State<LibraryFolderDialog> {
+  late String path = widget.initial;
+  late Future<List<LibraryEntry>> items = widget.library.children(path);
   void navigate(String next) => setState(() {
     path = next;
     items = widget.library.children(next);
   });
   @override
   Widget build(BuildContext context) => AlertDialog(
-    title: Text('移动「${widget.item.name}」'),
+    title: Text(widget.item == null ? '选择谱库位置' : '移动「${widget.item!.name}」'),
     content: SizedBox(
       width: 380,
       height: 270,
@@ -277,7 +369,7 @@ class _MoveDialogState extends State<_MoveDialog> {
                   return const Center(child: CircularProgressIndicator());
                 }
                 final dirs = s.requireData
-                    .where((e) => e.isFolder && e.path != widget.item.path)
+                    .where((e) => e.isFolder && e.path != widget.item?.path)
                     .toList();
                 if (dirs.isEmpty) return const Center(child: Text('没有下级文件夹'));
                 return ListView(
@@ -303,10 +395,10 @@ class _MoveDialogState extends State<_MoveDialog> {
         child: const Text('取消'),
       ),
       FilledButton(
-        onPressed: path == widget.item.parent
+        onPressed: path == widget.item?.parent
             ? null
             : () => Navigator.pop(context, path),
-        child: const Text('移到这里'),
+        child: Text(widget.item == null ? '选用此文件夹' : '移到这里'),
       ),
     ],
   );

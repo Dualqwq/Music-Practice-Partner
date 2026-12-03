@@ -3,6 +3,7 @@ import 'dart:ui';
 import '../audio/device.dart';
 import 'reader.dart';
 import '../audio/music.dart';
+part 'editing.dart';
 
 class SourceNote {
   SourceNote(this.start, this.end, this.box, this.reason, [this.alternative]);
@@ -70,8 +71,38 @@ class ScoreSheet {
   final ScoreDraft draft, localDraft;
   String text;
   int? manualTonic;
+  bool? dotStyle;
+  bool joinsPreviousBar = false;
   StaffSignature? get staff => staffOverride ?? draft.staff;
   StaffSignature? staffOverride;
+  final signatures = <SheetPoint, StaffSignature>{};
+  final accidentals = <SheetPoint, int>{};
+  Map<int, T> indexed<T>(Map<SheetPoint, T> marks) => {
+    for (final m in marks.entries)
+      if (m.key.event != null) m.key.event!: m.value,
+  };
+  int effectiveTonic(int inherited) {
+    final detected = draft.tonic ?? staff?.tonicName;
+    final header = RegExp(
+      r'^\s*1\s*=\s*[A-Ga-g][#b♯♭]?[1-7]?(?=\s|\||$)',
+    ).firstMatch(text);
+    if (header != null) return Score.parse('${header[0]} 1').notes.first.midi!;
+    return manualTonic ??
+        (detected == null
+            ? inherited
+            : Score.parse('1=$detected 1').notes.first.midi!);
+  }
+
+  Score read(int tonic, bool legacy) => Score.parse(
+    text,
+    tonic: tonic,
+    legacyDots: dotStyle ?? legacy,
+    allowUnknown: true,
+    keepMarks: true,
+    staff: staff,
+    staffChanges: indexed(signatures),
+    printedAccidentals: indexed(accidentals),
+  );
   final notes = <SourceNote>[];
   final arcs = <SheetArc>[], rests = <SheetRest>[];
   final _points = <int, SheetPoint>{};
@@ -101,8 +132,14 @@ class ScoreSheet {
   ScoreSheet withCloud(ScoreDraft result) {
     final next = ScoreSheet._(file, name, result, localDraft: localDraft)
       ..manualTonic = manualTonic
+      ..dotStyle = dotStyle
+      ..joinsPreviousBar = joinsPreviousBar
       ..staffOverride = staff;
-    if (text == draft.text && !notes.any((n) => n.edited || n.confirmed)) {
+    if (text == draft.text &&
+        signatures.isEmpty &&
+        accidentals.isEmpty &&
+        !structurallyEdited &&
+        !notes.any((n) => n.edited || n.confirmed)) {
       return next;
     }
     final incoming = <Rect, List<SourceNote>>{};
@@ -113,6 +150,13 @@ class ScoreSheet {
     next.arcs.clear();
     next.rests.clear();
     next._points.clear();
+    next.structurallyEdited = structurallyEdited;
+    for (final e in indexed(signatures).entries) {
+      next.signatures[next.point(e.key)] = e.value;
+    }
+    for (final e in indexed(accidentals).entries) {
+      next.accidentals[next.point(e.key)] = e.value;
+    }
     for (final a in arcs) {
       final first = a.start.event, last = a.end.event;
       if (first != null && last != null) {
@@ -194,6 +238,9 @@ class ScoreSheet {
       final ambiguous = <int>{};
       for (final e in _points.entries) {
         final token = oldTokens.elementAtOrNull(e.key);
+        if (token != null && token.start < oldEnd && token.end > first) {
+          accidentals.remove(e.value);
+        }
         int? index;
         if (token != null) {
           final int lo, hi;
@@ -276,4 +323,6 @@ class ScoreSheet {
     }
     return null;
   }
+
+  bool structurallyEdited = false;
 }

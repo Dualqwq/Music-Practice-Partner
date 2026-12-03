@@ -1,4 +1,5 @@
 #include "shared.h"
+#include "capture_buffer.h"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -17,11 +18,7 @@ thread_local std::string xy_error;
 XY const char* xy_last_error() { return xy_error.c_str(); }
 
 namespace {
-constexpr unsigned mic_rate = 24000;
-constexpr size_t capacity = 8192;
-std::array<float, capacity> ring{};
-std::mutex ring_mutex;
-uint64_t total = 0, last_read = 0;
+CaptureBuffer capture;
 ma_device mic{}, speaker{};
 bool recording = false, output_open = false;
 std::unique_ptr<Decoder> playing;
@@ -60,9 +57,7 @@ void click_callback(ma_device*, void* output, const void*, ma_uint32 frames) {
 
 void input_callback(ma_device*, void*, const void* input, ma_uint32 count) {
   if (!input) return;
-  auto p = static_cast<const float*>(input);
-  std::lock_guard<std::mutex> lock(ring_mutex);
-  for (unsigned i = 0; i < count; ++i) ring[total++ % capacity] = p[i];
+  capture.append(static_cast<const float*>(input), count);
 }
 void output_callback(ma_device*, void* output, const void*, ma_uint32 count) {
   std::memset(output, 0, count * 2 * sizeof(float));
@@ -105,28 +100,28 @@ XY int xy_mic_start() {
   auto config = ma_device_config_init(ma_device_type_capture);
   config.capture.format = ma_format_f32;
   config.capture.channels = 1;
-  config.sampleRate = mic_rate;
+  config.sampleRate = CaptureBuffer::rate;
   config.dataCallback = input_callback;
-  config.periodSizeInMilliseconds = 12;
+  config.periodSizeInMilliseconds = 10;
   config.wasapi.noAutoConvertSRC = MA_FALSE;
   try {
-    total = last_read = 0;
     check_audio(ma_device_init(nullptr, &config, &mic));
+    capture.start();
     auto status = ma_device_start(&mic);
     if (status != MA_SUCCESS) { ma_device_uninit(&mic); check_audio(status); }
     recording = true;
     return 1;
-  } catch (const std::exception& e) { xy_error = e.what(); return 0; }
+  } catch (const std::exception& e) { capture.stop(); xy_error = e.what(); return 0; }
 }
 XY int xy_mic_read(float* buffer, int count) {
-  if (!recording || count <= 0 || size_t(count) > capacity) return 0;
-  std::lock_guard<std::mutex> lock(ring_mutex);
-  if (total < size_t(count) || total == last_read) return 0;
-  for (int i = 0; i < count; ++i) buffer[i] = ring[(total - count + i) % capacity];
-  last_read = total;
-  return count;
+  return capture.latest(buffer, count);
+}
+XY uint64_t xy_mic_session() { return capture.session(); }
+XY int xy_mic_next(float* buffer, int count, uint64_t session, uint64_t* cursor) {
+  return capture.next(buffer, count, session, *cursor);
 }
 XY void xy_mic_stop() {
+  capture.stop();
   if (recording) ma_device_uninit(&mic);
   recording = false;
 }

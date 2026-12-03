@@ -25,6 +25,36 @@ List<({int degree, int accidental})> _staffWritten(
 }
 
 const _staffGap = 8.0;
+
+class StaffAccidentalIcon extends StatelessWidget {
+  const StaffAccidentalIcon(this.sign, {super.key});
+  final int sign;
+  @override
+  Widget build(BuildContext context) =>
+      CustomPaint(size: const Size(15, 24), painter: _AccidentalPainter(sign));
+}
+
+class _AccidentalPainter extends CustomPainter {
+  const _AccidentalPainter(this.sign);
+  final int sign;
+  @override
+  void paint(Canvas canvas, Size size) => _musicSymbol(
+    canvas,
+    sign == 0
+        ? 0xe261
+        : sign > 0
+        ? 0xe262
+        : 0xe260,
+    size.width / 2,
+    size.height / 2,
+    ink,
+    size: 26,
+    center: true,
+  );
+  @override
+  bool shouldRepaint(_AccidentalPainter old) => old.sign != sign;
+}
+
 double _staffY(int position) => (4 - position) * _staffGap / 2;
 ({double top, double bottom}) _staffExtent(List<JianpuGlyph> notes, int lanes) {
   var above = 37.0, below = 35.0;
@@ -379,6 +409,24 @@ void _paintStaff(
     }
     i = end;
   }
+  // A duration split by a new bar is still one sounding event. Engrave a
+  // short incoming tie even when the previous head belongs to another row.
+  for (var i = 0; i < row.length; i++) {
+    final g = row[i].glyph;
+    if (!g.mark.isHold || g.positions.isEmpty) continue;
+    final end = row[i].x - 4;
+    final start = i == 0 ? math.max(left + 2, end - 17) : row[i - 1].x + 4;
+    final y = mid + _staffY(g.positions.first) + 6;
+    canvas.drawPath(
+      Path()
+        ..moveTo(start, y)
+        ..quadraticBezierTo((start + end) / 2, y + 8, end, y),
+      Paint()
+        ..color = ink
+        ..strokeWidth = 1.1
+        ..style = PaintingStyle.stroke,
+    );
+  }
   for (final entry in line.arcs) {
     final a = entry.arc;
     final notes = row
@@ -387,7 +435,11 @@ void _paintStaff(
         )
         .toList();
     if (notes.isEmpty) continue;
-    final x = notes.first.x, z = notes.last.x, y = 12.0 + entry.lane * 6;
+    final x = a.first < row.first.glyph.mark.event
+        ? notes.first.bounds.left - 3
+        : notes.first.x;
+    final z = a.last > row.last.glyph.mark.event ? right : notes.last.x;
+    final y = 12.0 + entry.lane * 6;
     if (z - x < 4) continue;
     canvas.drawPath(
       Path()

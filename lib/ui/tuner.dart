@@ -2,9 +2,12 @@ import 'dart:async';
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/gestures.dart';
+import 'package:flutter/scheduler.dart';
 import '../audio/music.dart';
 import '../audio/device.dart';
 import '../audio/pitch.dart';
+import '../audio/live_pitch.dart';
+import '../audio/capture_frames.dart';
 import '../main.dart' show PageBody;
 import 'style.dart';
 
@@ -15,17 +18,25 @@ class TunerPage extends StatefulWidget {
     this.a4 = 440,
     this.octaves = 2,
     this.microphone,
+    this.inputAnalyzer,
   });
   final bool visible;
   final MicrophoneInput? microphone;
+  final PitchMeter? inputAnalyzer;
   final double a4;
   final int octaves;
   @override
   State<TunerPage> createState() => _TunerPageState();
 }
 
-class _TunerPageState extends State<TunerPage> with WidgetsBindingObserver {
-  final device = AudioDevice.instance, meter = PitchMeter();
+class _TunerPageState extends State<TunerPage>
+    with WidgetsBindingObserver, SingleTickerProviderStateMixin {
+  final device = AudioDevice.instance;
+  LivePitch? analyzer;
+  final needle = ValueNotifier<double>(0);
+  late final Ticker motion;
+  Duration lastFrame = Duration.zero;
+  double target = 0;
   MicrophoneInput get mic => widget.microphone ?? device;
   bool listening = false, opening = false;
   Timer? poll, release;
@@ -34,17 +45,31 @@ class _TunerPageState extends State<TunerPage> with WidgetsBindingObserver {
   int? sounding;
   int keyPress = 0;
   double seconds = 1.5;
-  int micGeneration = 0, quietFrames = 0;
+  int micGeneration = 0, lastSound = 0, lastLabels = -10;
+  int observations = 0;
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    motion = createTicker((elapsed) {
+      final dt = (elapsed - lastFrame).inMicroseconds.clamp(0, 50000);
+      lastFrame = elapsed;
+      final distance = target - needle.value;
+      if (distance.abs() < .06) {
+        needle.value = target;
+        motion.stop();
+      } else {
+        needle.value += distance * (1 - math.exp(-dt / 42000));
+      }
+    });
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _close();
+    motion.dispose();
+    needle.dispose();
     release?.cancel();
     super.dispose();
   }
@@ -63,19 +88,53 @@ class _TunerPageState extends State<TunerPage> with WidgetsBindingObserver {
   @override
   void didUpdateWidget(TunerPage old) {
     super.didUpdateWidget(old);
+    if (widget.a4 != old.a4) analyzer?.configure(partials, widget.a4);
     if (!widget.visible && old.visible) {
+      motion.stop();
       release?.cancel();
       sounding = null;
+    }
+    if (widget.visible && !old.visible) _aim(reading?.cents ?? 0);
+  }
+
+  void _aim(double cents) {
+    target = cents.clamp(-50, 50);
+    if (widget.visible &&
+        !motion.isActive &&
+        (target - needle.value).abs() > .01) {
+      lastFrame = Duration.zero;
+      motion.start();
+    }
+  }
+
+  void _observe(Reading? result) {
+    if (!mounted || !listening) return;
+    final tick = ++observations;
+    if (result == null && tick - lastSound < 12) return;
+    if (result != null) lastSound = tick;
+    _aim(result?.cents ?? 0);
+    final changed = reading?.nearest != result?.nearest;
+    reading = result;
+    if (widget.visible &&
+        (changed || (result != null && tick - lastLabels >= 6))) {
+      lastLabels = tick;
+      setState(() {});
     }
   }
 
   void _close() {
     micGeneration++;
     poll?.cancel();
+    analyzer?.close();
+    analyzer = null;
+    motion.stop();
+    needle.value = target = 0;
     if (listening || opening) mic.closeMic();
     listening = false;
     reading = null;
-    quietFrames = 0;
+    lastSound = 0;
+    observations = 0;
+    lastLabels = -10;
   }
 
   Future<void> _toggle() async {
@@ -90,23 +149,31 @@ class _TunerPageState extends State<TunerPage> with WidgetsBindingObserver {
       await mic.openMic();
       if (!mounted || generation != micGeneration) return;
       listening = true;
-      poll = Timer.periodic(const Duration(milliseconds: 200), (_) {
+      if (widget.inputAnalyzer == null) {
+        analyzer = LivePitch(_observe);
+        final native = mic is AudioDevice;
+        await analyzer!.start(
+          session: native ? CaptureFrames.currentSession() : null,
+          partials: partials,
+          a4: widget.a4,
+        );
+        if (!mounted || generation != micGeneration) return;
+        if (native) return;
+      }
+      poll = Timer.periodic(const Duration(milliseconds: 10), (_) {
         final buf = mic.pollMic();
         if (buf == null) return;
-        final r = meter.analyze(buf, partials, a4: widget.a4);
-        if (r == null) {
-          quietFrames++;
+        if (widget.inputAnalyzer case final meter?) {
+          _observe(meter.analyze(buf, partials, a4: widget.a4));
         } else {
-          quietFrames = 0;
-        }
-        if (mounted && (r != null || (reading != null && quietFrames >= 2))) {
-          // The retained tab keeps the latest reading without rebuilding offstage.
-          reading = r;
-          if (widget.visible) setState(() {});
+          analyzer!.submit(buf, partials, widget.a4);
         }
       });
     } catch (e) {
-      if (mounted && generation == micGeneration) tell(context, e);
+      if (mounted && generation == micGeneration) {
+        _close();
+        tell(context, e);
+      }
     } finally {
       // Serialize permission requests even if the app paused while awaiting one.
       if (mounted) setState(() => opening = false);
@@ -251,7 +318,20 @@ class _TunerPageState extends State<TunerPage> with WidgetsBindingObserver {
                 label: active ? '音分偏差 ${signed(r.cents)}' : '等待测音',
                 child: AspectRatio(
                   aspectRatio: 2.6,
-                  child: CustomPaint(painter: _Gauge(r?.cents)),
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      const RepaintBoundary(
+                        child: CustomPaint(painter: _Gauge()),
+                      ),
+                      RepaintBoundary(
+                        child: CustomPaint(
+                          key: const ValueKey('tuning-needle'),
+                          foregroundPainter: _Needle(needle, active),
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
               );
               final stats = Row(
@@ -438,7 +518,10 @@ class _TunerPageState extends State<TunerPage> with WidgetsBindingObserver {
                     )
                     .toList(),
                 onChanged: (v) {
-                  if (v != null) setState(() => partials = v);
+                  if (v != null) {
+                    setState(() => partials = v);
+                    analyzer?.configure(v, widget.a4);
+                  }
                 },
               ),
             ),
@@ -737,8 +820,7 @@ class _Piano extends StatelessWidget {
 }
 
 class _Gauge extends CustomPainter {
-  const _Gauge(this.cents);
-  final double? cents;
+  const _Gauge();
   @override
   void paint(Canvas canvas, Size size) {
     final r = math.min(size.width * .45, size.height * .84),
@@ -778,22 +860,35 @@ class _Gauge extends CustomPainter {
       )..layout();
       final pos = at(angle(n.toDouble()), r - 24);
       text.paint(canvas, pos - Offset(text.width / 2, text.height / 2));
+      text.dispose();
     }
-    final needle = angle((cents ?? 0).clamp(-50, 50));
+  }
+
+  @override
+  bool shouldRepaint(_Gauge old) => false;
+}
+
+class _Needle extends CustomPainter {
+  _Needle(this.value, this.active) : super(repaint: value);
+  final ValueNotifier<double> value;
+  final bool active;
+  @override
+  void paint(Canvas canvas, Size size) {
+    final r = math.min(size.width * .45, size.height * .84);
+    final center = Offset(size.width / 2, size.height * .93);
+    final angle = math.pi * (1.145 + .71 * (value.value + 50) / 100);
+    final tip = center + Offset(math.cos(angle), math.sin(angle)) * (r - 4);
+    final paint = Paint()..strokeCap = StrokeCap.round;
     paint
       ..strokeWidth = 3
-      ..color = cents != null
-          ? const Color(0xFFF2AB80)
-          : const Color(0xFF6E8C80);
-    canvas.drawLine(center, at(needle, r - 4), paint);
+      ..color = active ? const Color(0xFFF2AB80) : const Color(0xFF6E8C80);
+    canvas.drawLine(center, tip, paint);
     paint
       ..style = PaintingStyle.fill
-      ..color = cents != null
-          ? const Color(0xFFF2AB80)
-          : const Color(0xFF9AB4A5);
+      ..color = active ? const Color(0xFFF2AB80) : const Color(0xFF9AB4A5);
     canvas.drawCircle(center, 5, paint);
   }
 
   @override
-  bool shouldRepaint(_Gauge old) => old.cents != cents;
+  bool shouldRepaint(_Needle old) => old.value != value || old.active != active;
 }

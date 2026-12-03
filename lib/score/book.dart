@@ -28,6 +28,10 @@ class ScoreBook {
 
   String encode({Map<ScoreSheet, Map<String, dynamic>>? photos}) {
     final index = _BookPositions(pages);
+    var currentTonic = tonic;
+    final keys = {
+      for (final p in pages) p: currentTonic = p.effectiveTonic(currentTonic),
+    };
     final window = measureRange;
     final lastBar = window?.end.clamp(0, index.measureCount) ?? 0;
     final links = <Map<String, Object>>[], rests = <Map<String, int>>[];
@@ -72,8 +76,27 @@ class ScoreBook {
           {
             'name': page.name,
             'text': page.text,
-            if (page.staff != null || display == ScoreDisplay.staff)
-              'staff': _staffPage(page, tonic, legacyDots),
+            if (page.staff != null ||
+                display == ScoreDisplay.staff ||
+                page.signatures.isNotEmpty)
+              'staff': _staffPage(
+                page,
+                keys[page]!,
+                page.dotStyle ?? legacyDots,
+              ),
+            if (page.dotStyle != null) 'legacyDots': page.dotStyle,
+            if (page.structurallyEdited) 'editedScore': true,
+            if (page.joinsPreviousBar) 'joinPreviousBar': true,
+            if (page.signatures.isNotEmpty)
+              'signatures': [
+                for (final e in page.indexed(page.signatures).entries)
+                  {'event': e.key + 1, ...e.value.toJson()},
+              ],
+            if (page.accidentals.isNotEmpty)
+              'accidentals': [
+                for (final e in page.indexed(page.accidentals).entries)
+                  [e.key + 1, e.value],
+              ],
             'photo': ?photos?[page],
             if (page.draft.tonic != null) 'detectedTonic': page.draft.tonic,
             if (page.manualTonic != null) 'tonic': page.manualTonic,
@@ -96,7 +119,15 @@ class ScoreBook {
       'arcs': links,
     };
     final version =
-        display == ScoreDisplay.staff || pages.any((p) => p.staff != null)
+        pages.any(
+          (p) =>
+              p.signatures.isNotEmpty ||
+              p.accidentals.isNotEmpty ||
+              p.dotStyle != null ||
+              p.joinsPreviousBar,
+        )
+        ? '${signature}5'
+        : display == ScoreDisplay.staff || pages.any((p) => p.staff != null)
         ? '${signature}4'
         : header;
     return '$version\n${const JsonEncoder.withIndent('  ').convert(data)}\n';
@@ -112,6 +143,7 @@ class ScoreBook {
     final newline = text.indexOf('\n');
     final version = newline < 0 ? '' : text.substring(0, newline).trimRight();
     if (![
+      '${signature}5',
       '${signature}4',
       header,
       '${signature}2',
@@ -145,6 +177,7 @@ class ScoreBook {
     if (mode != null && !ScoreDisplay.values.any((s) => s.name == mode)) {
       invalid();
     }
+    var inherited = tonic;
     for (final item in raw) {
       if (item is! Map<String, dynamic> ||
           item['name'] is! String ||
@@ -157,6 +190,28 @@ class ScoreBook {
           ? null
           : StaffSignature.fromJson(staffData);
       var source = string(item['text']) ?? '';
+      final changes = <int, StaffSignature>{}, signs = <int, int>{};
+      final signatureList = item['signatures'] ?? const [],
+          signList = item['accidentals'] ?? const [];
+      if (signatureList is! List || signList is! List) invalid();
+      for (final e in signatureList) {
+        if (e is! Map) invalid();
+        final index = integer(e['event'], 1, 0x7fffffff) - 1;
+        if (changes.containsKey(index)) invalid();
+        changes[index] = StaffSignature.fromJson(e);
+      }
+      for (final e in signList) {
+        if (e is! List || e.length != 2) invalid();
+        final index = integer(e[0], 1, 0x7fffffff) - 1;
+        if (signs.containsKey(index)) invalid();
+        signs[index] = integer(e[1], -1, 1);
+      }
+      final detectedKey = string(item['detectedTonic']) ?? signature?.tonicName;
+      final pageKey = item['tonic'] is int
+          ? item['tonic'] as int
+          : detectedKey == null
+          ? inherited
+          : Score.parse('1=$detectedKey 1').notes.first.midi!;
       var sourceChanged = false;
       if (staffData is Map && staffData['measures'] != null) {
         final canonical = _staffSource(staffData['measures']);
@@ -165,14 +220,17 @@ class ScoreBook {
           old = _staffBars(
             source,
             signature!,
-            item['tonic'] is int ? item['tonic'] : tonic,
-            legacy,
+            pageKey,
+            item['legacyDots'] == null ? legacy : flag(item['legacyDots']),
+            changes,
           );
         } on FormatException {
           /* An external editor may supply only structured notes. */
         }
         if (jsonEncode(old) !=
-            jsonEncode(_staffBars(canonical, signature!, tonic, false))) {
+            jsonEncode(
+              _staffBars(canonical, signature!, pageKey, false, changes),
+            )) {
           source = canonical;
           sourceChanged = true;
         }
@@ -190,6 +248,17 @@ class ScoreBook {
           : ScoreSheet.fromText(item['name'], source, detectedTonic: detected);
       page.staffOverride = signature;
       page.text = source;
+      if (item['legacyDots'] != null) page.dotStyle = flag(item['legacyDots']);
+      page.structurallyEdited = flag(item['editedScore']);
+      page.joinsPreviousBar = flag(item['joinPreviousBar']) && pages.isNotEmpty;
+      final count = scoreTokens(source).length;
+      if ([...changes.keys, ...signs.keys].any((i) => i >= count)) invalid();
+      for (final e in changes.entries) {
+        page.signatures[page.point(e.key)] = e.value;
+      }
+      for (final e in signs.entries) {
+        page.accidentals[page.point(e.key)] = e.value;
+      }
       page.notes.clear();
       page.arcs.clear();
       page.rests.clear();
@@ -220,6 +289,7 @@ class ScoreBook {
             ..edited = flag(anchor['edited']),
         );
       }
+      inherited = page.effectiveTonic(inherited);
       pages.add(page);
     }
     NoteRange? range;
@@ -290,15 +360,17 @@ class ScoreBook {
 // Store the written events rather than only MIDI numbers: F# and Gb can occupy
 // different staff positions. Beat units are quarter notes in every meter.
 Map<String, dynamic> _staffPage(ScoreSheet page, int tonic, bool legacy) {
-  final key =
-      page.manualTonic ??
-      (page.draft.tonic == null
-          ? tonic
-          : Score.parse('1=${page.draft.tonic} 1').notes.first.midi!);
+  final key = tonic;
   final sig = page.staff ?? StaffSignature.forTonic(key);
   final data = sig.toJson();
   try {
-    data['measures'] = _staffBars(page.text, sig, key, legacy);
+    data['measures'] = _staffBars(
+      page.text,
+      sig,
+      key,
+      legacy,
+      page.indexed(page.signatures),
+    );
   } on FormatException {
     // The library also saves unfinished edits. The raw text is recoverable.
   }
@@ -309,21 +381,24 @@ List<List<Map<String, dynamic>>> _staffBars(
   String source,
   StaffSignature sig,
   int tonic,
-  bool legacy,
-) {
+  bool legacy, [
+  Map<int, StaffSignature> changes = const {},
+]) {
   final score = Score.parse(
     source,
     tonic: tonic,
     legacyDots: legacy,
     keepMarks: true,
     allowUnknown: true,
+    staff: sig,
+    staffChanges: changes,
   );
   final bars = <List<Map<String, dynamic>>>[];
   for (final mark in score.marks) {
     if (mark.measure > bars.length) bars.add([]);
     final n = score.notes[mark.event], ornament = n.ornament;
     bars.last.add({
-      'pitches': mark.isHold ? <String>[] : sig.spell(n),
+      'pitches': mark.isHold ? <String>[] : (n.staff ?? sig).spell(n),
       'beats': staffBeatText(mark.beats),
       if (mark.isHold) 'hold': true,
       if (mark.spelling.startsWith('?')) 'unknown': true,
@@ -412,11 +487,13 @@ Rect rectFromList(dynamic v) {
 /// locations remain usable while a player is still correcting an unreadable note.
 class _BookPositions {
   _BookPositions(List<ScoreSheet> pages) {
+    var lastNote = 0;
     for (final page in pages) {
       final tokens = scoreTokens(page.text);
       final local = <({int measure, int note})>[];
       byPage[page] = local;
       var i = 0;
+      var firstBar = true;
       for (final bar in RegExp(r'[^|｜]+').allMatches(page.text)) {
         final content = bar
             .group(0)!
@@ -426,8 +503,11 @@ class _BookPositions {
             )
             .trim();
         if (content.isEmpty) continue;
-        measureCount++;
-        var n = 0;
+        final joined = firstBar && page.joinsPreviousBar && measureCount > 0;
+        if (!joined) measureCount++;
+        if (joined) restBars.remove(measureCount);
+        var n = joined ? lastNote : 0;
+        firstBar = false;
         final begins = i;
         while (i < tokens.length && tokens[i].start < bar.end) {
           n++;
@@ -435,7 +515,10 @@ class _BookPositions {
           local.add((measure: measureCount, note: n));
           i++;
         }
-        if (n == 1 && tokens[begins].group(0)!.startsWith(RegExp('[0Rr]'))) {
+        lastNote = n;
+        if (!joined &&
+            n == 1 &&
+            tokens[begins].group(0)!.startsWith(RegExp('[0Rr]'))) {
           restBars.add(measureCount);
         }
       }

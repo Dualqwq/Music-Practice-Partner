@@ -40,6 +40,22 @@ class StaffSignature {
   });
   final StaffClef clef;
   final int fifths, numerator, denominator;
+  StaffSignature change({int? fifths, int? numerator, int? denominator}) =>
+      StaffSignature(
+        clef: clef,
+        fifths: fifths ?? this.fifths,
+        numerator: numerator ?? this.numerator,
+        denominator: denominator ?? this.denominator,
+      );
+  @override
+  bool operator ==(Object other) =>
+      other is StaffSignature &&
+      other.clef == clef &&
+      other.fifths == fifths &&
+      other.numerator == numerator &&
+      other.denominator == denominator;
+  @override
+  int get hashCode => Object.hash(clef, fifths, numerator, denominator);
   int get tonicClass => (7 * fifths) % 12;
   String get tonicName => const [
     'Cb',

@@ -134,6 +134,7 @@ class JianpuGlyph {
         sign = '',
         octave = 0;
     final pitches = score.notes[mark.event].pitches;
+    final tonic = score.notes[mark.event].head?.tonic ?? score.tonic;
     final pitch = pitches.length > 1 && !mark.isHold
         ? pitches.first
         : mark.midi;
@@ -142,7 +143,7 @@ class JianpuGlyph {
     } else if (pitch != null) {
       final printed = _printedPitch(
         pitch,
-        score.tonic,
+        tonic,
         mark.spelling,
         natural: score.notes[mark.event].head?.natural == true,
       );
@@ -200,12 +201,12 @@ class JianpuGlyph {
       label,
       barAfter,
       ornament: ornament,
-      tonic: score.tonic,
+      tonic: tonic,
       graceStep: graceStep,
       staff: staff,
       upperVoices: [
         if (!mark.isHold && staff == null)
-          for (final p in pitches.skip(1)) _printedPitch(p, score.tonic, ''),
+          for (final p in pitches.skip(1)) _printedPitch(p, tonic, ''),
       ],
       positions: staff == null
           ? const []
@@ -221,6 +222,16 @@ class JianpuGlyph {
                   final previous =
                       barAccidentals?[p.degree] ?? staff.alteration(p.degree);
                   barAccidentals?[p.degree] = p.accidental;
+                  final note = score.notes[mark.event];
+                  if (!mark.isHold &&
+                      note.midi != null &&
+                      note.printedAccidental != null &&
+                      staff
+                              .written(note.midi!, staff.spell(note).last)
+                              .degree ==
+                          p.degree) {
+                    return note.printedAccidental;
+                  }
                   return previous == p.accidental ? null : p.accidental;
                 }(),
             ],
@@ -251,12 +262,13 @@ class JianpuLayout {
     String source,
     double width, {
     bool staffMode = false,
+    bool spreadStaff = false,
   }) {
     const inset = 10.0;
-    final signature =
-        score.notes.firstOrNull?.staff ?? StaffSignature.forTonic(score.tonic);
-    final header = staffMode ? 43.0 + 7 * signature.fifths.abs() : 0.0;
-    final room = math.max(1.0, width - inset * 2 - header);
+    final fallback = StaffSignature.forTonic(score.tonic);
+    var signature = score.notes.firstOrNull?.staff ?? fallback;
+    double headerWidth() => staffMode ? 43.0 + 7 * signature.fifths.abs() : 0.0;
+    var room = math.max(1.0, width - inset * 2 - headerWidth());
     final barAccidentals = <int, int>{};
     final lines = <JianpuLine>[], marks = score.marks;
     final endsInBar = RegExp(r'[|｜]\s*$').hasMatch(source);
@@ -302,8 +314,11 @@ class JianpuLayout {
           height = extent == null ? y + 25 + bottom : y + extent.bottom;
       final gap = row.length <= 1
           ? 0.0
-          : ((room - used) / (row.length - 1)).clamp(0.0, 9.0);
-      var left = inset + header;
+          : ((room - used) / (row.length - 1)).clamp(
+              0.0,
+              spreadStaff && row.length >= 5 ? 36.0 : 9.0,
+            );
+      var left = inset + headerWidth();
       final placed = <PlacedGlyph>[];
       for (final glyph in row) {
         final advance = math.min(glyph.width, room);
@@ -326,6 +341,13 @@ class JianpuLayout {
     for (var i = 0; i < marks.length;) {
       final first = marks[i];
       if (first.lineBreak) finish();
+      final sig = score.notes[first.event].staff ?? fallback;
+      if (sig != signature) {
+        finish();
+        signature = sig;
+        room = math.max(1.0, width - inset * 2 - headerWidth());
+        barAccidentals.clear();
+      }
       if (i == 0 || marks[i - 1].measure != first.measure) {
         beat = 0;
         barAccidentals.clear();
@@ -352,7 +374,8 @@ class JianpuLayout {
         i++;
       } while (i < marks.length &&
           marks[i].measure == first.measure &&
-          !marks[i].lineBreak);
+          !marks[i].lineBreak &&
+          (score.notes[marks[i].event].staff ?? fallback) == signature);
       final total = group.fold(0.0, (v, g) => v + g.width);
       if (row.isNotEmpty && used + total > room) finish();
       for (var first = 0; first < group.length;) {

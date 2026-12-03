@@ -47,10 +47,12 @@ class ScoreNote {
     this.fullBeats,
     this.lowerPitches = const [],
     this.staff,
+    this.printedAccidental,
   });
   final int? midi;
   final List<int> lowerPitches;
   final StaffSignature? staff;
+  final int? printedAccidental;
   List<int> get pitches => midi == null ? const [] : [...lowerPitches, midi!];
   final Ornament? ornament;
   final double offsetBeats;
@@ -198,6 +200,7 @@ class Score {
           ornament: n.ornament,
           lowerPitches: n.lowerPitches,
           staff: n.staff,
+          printedAccidental: n.printedAccidental,
           offsetBeats:
               n.offsetBeats +
               math.max(0.0, measures[bars.start].fromBeat - clock),
@@ -230,6 +233,8 @@ class Score {
     bool keepMarks = false,
     bool allowUnknown = false,
     StaffSignature? staff,
+    Map<int, StaffSignature> staffChanges = const {},
+    Map<int, int> printedAccidentals = const {},
   }) {
     final mapped = _scoreText(source, keepMarks), text = mapped.text;
     if (text.trim().isEmpty) throw const FormatException('请先输入一段乐谱');
@@ -253,6 +258,7 @@ class Score {
     final duration = RegExp(r'^:(\d+(?:\.\d+)?)(?:/(\d+))?');
     var i = key?.end ?? 0, measure = 1;
     var newMeasure = false;
+    var currentStaff = staff, currentTonic = tonic;
     while (i < text.length) {
       if (RegExp(r'[\s|]').hasMatch(text[i])) {
         if (text[i] == '|' && notes.isNotEmpty) newMeasure = true;
@@ -264,8 +270,13 @@ class Score {
         newMeasure = false;
       }
       final noteStart = i;
+      final change = text[i] == '-' ? null : staffChanges[notes.length];
+      if (change != null) {
+        currentStaff = change;
+        currentTonic = (tonic ~/ 12) * 12 + change.tonicClass;
+      }
       final before = text[i] == '{'
-          ? _readGraceGroup(text, i, tonic, legacyDots)
+          ? _readGraceGroup(text, i, currentTonic, legacyDots)
           : null;
       if (before != null) {
         i = before.end;
@@ -287,7 +298,7 @@ class Score {
       List<int> chord = const [];
       if (match[2] != null && match[2] != '0') {
         midi =
-            tonic +
+            currentTonic +
             _majorScale[int.parse(match[2]!) - 1] +
             _accidental(match[1]!);
       } else if (match[3] != null) {
@@ -346,7 +357,7 @@ class Score {
         i = name!.end;
       }
       final after = text.startsWith('>{', i)
-          ? _readGraceGroup(text, i + 1, tonic, legacyDots)
+          ? _readGraceGroup(text, i + 1, currentTonic, legacyDots)
           : null;
       if (after != null) i = after.end;
       final ornament = before == null && after == null && kind == null
@@ -371,6 +382,7 @@ class Score {
             ornament: prev.ornament,
             lowerPitches: prev.lowerPitches,
             staff: prev.staff,
+            printedAccidental: prev.printedAccidental,
             measure: prev.measure,
           ),
         );
@@ -385,14 +397,16 @@ class Score {
               for (final v in chord.take(math.max(0, chord.length - 1)))
                 v + midi! - chord.last,
             ],
-            staff: staff,
+            staff: currentStaff,
+            printedAccidental: printedAccidentals[notes.length],
             head: (
-              tonic: tonic,
+              tonic: currentTonic,
               beats: length,
               natural:
+                  printedAccidentals[notes.length] == 0 ||
                   keepMarks &&
-                  mapped.starts[headStart] > 0 &&
-                  source[mapped.starts[headStart] - 1] == '♮',
+                      mapped.starts[headStart] > 0 &&
+                      source[mapped.starts[headStart] - 1] == '♮',
             ),
             measure: measure,
           ),

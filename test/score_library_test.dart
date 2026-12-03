@@ -128,6 +128,74 @@ void main() {
     expect((await library.recent()).length, 2);
   });
 
+  testWidgets('追加文字页并从练习界面命名整谱，保存到指定的二级文件夹', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(850, 1050);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    final files = [File('${temp.path}/前奏.txt'), File('${temp.path}/主题.txt')];
+    await tester.runAsync(() async {
+      await files[0].writeAsString('1=D 1 2');
+      await files[1].writeAsString('3 4');
+      await library.createFolder('', '曲集');
+      await library.createFolder('曲集', '练习');
+    });
+    var i = 0;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: ScorePage(
+            library: library,
+            pickText: () async {
+              final f = files[i++];
+              return ImportedFile(f.path, f.uri.pathSegments.last);
+            },
+          ),
+        ),
+      ),
+    );
+    for (final label in ['导入文字', '追加文字谱']) {
+      final dynamic press = tester
+          .widget<OutlinedButton>(find.widgetWithText(OutlinedButton, label))
+          .onPressed;
+      await tester.runAsync(() async {
+        await press();
+      });
+      await tester.pumpAndSettle();
+    }
+    await tester.tap(find.text('合为整谱入库'));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.byType(TextFormField),
+      ),
+      '二胡练习',
+    );
+    await tester.tap(find.text('谱库根目录'));
+    await tester.pump();
+    for (final folder in ['曲集', '练习']) {
+      final entry = find.widgetWithText(ListTile, folder);
+      await waitForWidget(tester, entry);
+      await tester.tap(entry);
+      await tester.pump();
+    }
+    await tester.tap(find.text('选用此文件夹'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('保存整谱'));
+    await tester.pump();
+    await waitForWidget(tester, find.text('乐谱编辑 · 二胡练习'));
+    await tester.runAsync(() async {
+      final saved = (await library.children('曲集/练习')).single;
+      expect(saved.name, '二胡练习');
+      expect((await library.open(saved.id!)).book.pages.map((p) => p.text), [
+        '1=D 1 2',
+        '3 4',
+      ]);
+    });
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('文字谱自动入库，移走外部文件后，导入历史点一次即可恢复并播放所选小节', (tester) async {
     tester.view.physicalSize = const Size(720, 1000);
     tester.view.devicePixelRatio = 1;

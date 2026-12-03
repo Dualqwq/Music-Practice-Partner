@@ -5,6 +5,16 @@ import 'jianpu_score.dart';
 import 'source_detail.dart';
 import 'style.dart';
 
+Future<String?> editScoreReading(
+  BuildContext context,
+  String initial,
+  int tonic, {
+  String? title,
+}) => showDialog<String>(
+  context: context,
+  builder: (_) => _EditReading(initial: initial, tonic: tonic, title: title),
+);
+
 /// Both views use the same source selection. Octave dots, beams and holds
 /// are rendered by the same engraver used in the text editor.
 class ScoreReviewPanel extends StatelessWidget {
@@ -23,6 +33,9 @@ class ScoreReviewPanel extends StatelessWidget {
     required this.onSkip,
     required this.onNextNote,
     required this.onClose,
+    this.onOpenEditor,
+    this.onPitchDrag,
+    this.onAccidental,
   });
   final ScoreSheet sheet;
   final Score? score;
@@ -34,12 +47,12 @@ class ScoreReviewPanel extends StatelessWidget {
   final ValueChanged<String> onChange;
   final VoidCallback onConfirm, onClose;
   final VoidCallback? onSkip, onNextNote;
+  final VoidCallback? onOpenEditor;
+  final void Function(int event, int steps)? onPitchDrag;
+  final ValueChanged<int>? onAccidental;
 
   Future<void> _edit(BuildContext context, String initial) async {
-    final result = await showDialog<String>(
-      context: context,
-      builder: (_) => _EditReading(initial: initial, tonic: score?.tonic ?? 62),
-    );
+    final result = await editScoreReading(context, initial, score?.tonic ?? 62);
     if (result != null && context.mounted) onChange(result);
   }
 
@@ -86,6 +99,8 @@ class ScoreReviewPanel extends StatelessWidget {
               selection: inkSelection,
               pending: pending,
               onSelect: enabled ? (m) => onSelect(m.event) : null,
+              onPitchDrag: enabled ? onPitchDrag : null,
+              onAccidental: enabled ? onAccidental : null,
             ),
     );
     final photoView = sheet.file == null
@@ -239,6 +254,12 @@ class ScoreReviewPanel extends StatelessWidget {
               runSpacing: 6,
               crossAxisAlignment: WrapCrossAlignment.center,
               children: [
+                if (onOpenEditor != null)
+                  OutlinedButton.icon(
+                    onPressed: enabled ? onOpenEditor : null,
+                    icon: const Icon(Icons.draw_outlined, size: 16),
+                    label: const Text('在修改器中编辑'),
+                  ),
                 FilledButton.icon(
                   onPressed: enabled ? onConfirm : null,
                   icon: const Icon(Icons.check, size: 17),
@@ -299,6 +320,8 @@ class _MeasureStaff extends StatelessWidget {
     required this.selection,
     this.pending = const {},
     this.onSelect,
+    this.onPitchDrag,
+    this.onAccidental,
     this.minHeight = 104,
     this.centerContents = false,
   });
@@ -307,6 +330,8 @@ class _MeasureStaff extends StatelessWidget {
   final TextSelection selection;
   final Set<int> pending;
   final ValueChanged<ScoreMark>? onSelect;
+  final void Function(int event, int steps)? onPitchDrag;
+  final ValueChanged<int>? onAccidental;
   final double minHeight;
   final bool centerContents;
   @override
@@ -325,38 +350,74 @@ class _MeasureStaff extends StatelessWidget {
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
             for (final line in lines)
-              GestureDetector(
-                excludeFromSemantics: true,
-                behavior: HitTestBehavior.opaque,
-                onTapUp: onSelect == null
-                    ? null
-                    : (d) {
-                        final hit = line.notes
-                            .where(
-                              (n) =>
-                                  d.localPosition.dx >= n.bounds.left &&
-                                  d.localPosition.dx < n.bounds.right,
-                            )
-                            .firstOrNull;
-                        if (hit != null) onSelect!(hit.glyph.mark);
-                      },
-                child: CustomPaint(
-                  size: Size(
-                    centerContents
-                        ? (line.notes.last.bounds.right + 10)
-                              .clamp(0, box.maxWidth)
-                              .toDouble()
-                        : box.maxWidth,
-                    line.height,
-                  ),
-                  painter: JianpuLinePainter(
-                    line,
-                    selection,
-                    null,
-                    onSelect,
-                    pendingEvents: pending,
-                  ),
-                ),
+              Builder(
+                builder: (_) {
+                  int? dragEvent;
+                  var dragY = 0.0;
+                  return GestureDetector(
+                    excludeFromSemantics: true,
+                    behavior: HitTestBehavior.opaque,
+                    onTapUp: onSelect == null
+                        ? null
+                        : (d) {
+                            final hit = line.notes
+                                .where(
+                                  (n) =>
+                                      d.localPosition.dx >= n.bounds.left &&
+                                      d.localPosition.dx < n.bounds.right,
+                                )
+                                .firstOrNull;
+                            if (hit != null) {
+                              final m = hit.glyph.mark;
+                              if (onAccidental != null &&
+                                  m.start == selection.start) {
+                                onAccidental!(m.event);
+                              } else {
+                                onSelect!(m);
+                              }
+                            }
+                          },
+                    onVerticalDragStart: onPitchDrag == null
+                        ? null
+                        : (d) {
+                            dragY = d.localPosition.dy;
+                            dragEvent = line.notes
+                                .where(
+                                  (n) => n.bounds.contains(d.localPosition),
+                                )
+                                .firstOrNull
+                                ?.glyph
+                                .mark
+                                .event;
+                          },
+                    onVerticalDragEnd: onPitchDrag == null
+                        ? null
+                        : (d) {
+                            final steps = ((dragY - d.localPosition.dy) / 8)
+                                .round();
+                            if (dragEvent != null && steps != 0) {
+                              onPitchDrag!(dragEvent!, steps);
+                            }
+                          },
+                    child: CustomPaint(
+                      size: Size(
+                        centerContents
+                            ? (line.notes.last.bounds.right + 10)
+                                  .clamp(0, box.maxWidth)
+                                  .toDouble()
+                            : box.maxWidth,
+                        line.height,
+                      ),
+                      painter: JianpuLinePainter(
+                        line,
+                        selection,
+                        null,
+                        onSelect,
+                        pendingEvents: pending,
+                      ),
+                    ),
+                  );
+                },
               ),
           ],
         ),
@@ -449,7 +510,8 @@ class _ReadingCard extends StatelessWidget {
 }
 
 class _EditReading extends StatefulWidget {
-  const _EditReading({required this.initial, required this.tonic});
+  const _EditReading({required this.initial, required this.tonic, this.title});
+  final String? title;
   final String initial;
   final int tonic;
   @override
@@ -484,7 +546,7 @@ class _EditReadingState extends State<_EditReading> {
 
   @override
   Widget build(BuildContext context) => AlertDialog(
-    title: const Text('修改此处乐谱'),
+    title: Text(widget.title ?? '修改此处乐谱'),
     content: TextField(
       key: const ValueKey('review-note-input'),
       controller: controller,

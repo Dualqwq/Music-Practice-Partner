@@ -85,6 +85,7 @@ class ScoreLibrary {
     return result;
   }
 
+  static String validTitle(String input) => _name(input);
   static String _name(String input) {
     final value = input.trim();
     if (value.isEmpty ||
@@ -271,6 +272,7 @@ class ScoreLibrary {
     required String title,
     String? id,
     String? origin,
+    String? destination,
   }) => _run((root) async {
     if (id == null && origin != null) {
       final duplicate = await _find(root, (e) => e.origin == origin);
@@ -280,25 +282,32 @@ class ScoreLibrary {
     final docId = previous?.id ?? _id();
     var path = previous?.path ?? '';
     if (previous == null) {
-      var base = title
-          .replaceFirst(RegExp(r'(?:\.xianpu)?\.[^.]+$'), '')
-          .trim()
-          .replaceAll(RegExp(r'[<>:"/\\|?*\x00-\x1f]'), ' ');
-      if (base.length > 80) base = base.substring(0, 80);
-      try {
-        base = _name(base);
-      } on FormatException {
-        base = '未命名乐谱';
+      if (destination != null) {
+        await _folder(root, destination);
+        final valid = _name(title);
+        await _available(root, destination, valid);
+        path = _join(destination, '$valid$_suffix');
+      } else {
+        var base = title
+            .replaceFirst(RegExp(r'(?:\.xianpu)?\.[^.]+$'), '')
+            .trim()
+            .replaceAll(RegExp(r'[<>:"/\\|?*\x00-\x1f]'), ' ');
+        if (base.length > 80) base = base.substring(0, 80);
+        try {
+          base = _name(base);
+        } on FormatException {
+          base = '未命名乐谱';
+        }
+        final taken = (await _list(
+          root,
+          '',
+        )).map((e) => e.name.toLowerCase()).toSet();
+        var name = base;
+        for (var i = 2; taken.contains(name.toLowerCase()); i++) {
+          name = '$base ($i)';
+        }
+        path = '$name$_suffix';
       }
-      final taken = (await _list(
-        root,
-        '',
-      )).map((e) => e.name.toLowerCase()).toSet();
-      var name = base;
-      for (var i = 2; taken.contains(name.toLowerCase()); i++) {
-        name = '$base ($i)';
-      }
-      path = '$name$_suffix';
     }
     final target = Directory('${root.path}/$path');
     final dir = previous == null
