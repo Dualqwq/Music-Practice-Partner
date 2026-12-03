@@ -49,7 +49,13 @@ class _ScoreEditorPageState extends State<ScoreEditorPage> {
   _Scope scope = _Scope.selection;
   ArcKind kind = ArcKind.slur;
   SheetArc? selectedArc;
-  int? finger, origin, fixed;
+  final contacts = <int, Offset>{};
+  int? origin, fixed;
+  late ({int left, int right, _Scope scope, SheetArc? arc}) selectionAtDown;
+  bool editDrag = false;
+  Drag? canvasDrag;
+  VelocityTracker? panVelocity;
+  double panDistance = 0;
   int previewSteps = 0;
   ScoreNote? pitchPreview;
   bool moved = false, scrolling = false;
@@ -77,6 +83,7 @@ class _ScoreEditorPageState extends State<ScoreEditorPage> {
   @override
   void dispose() {
     autoScroll?.cancel();
+    canvasDrag?.cancel();
     scroll.dispose();
     super.dispose();
   }
@@ -262,7 +269,7 @@ class _ScoreEditorPageState extends State<ScoreEditorPage> {
     }
   }
 
-  int? hit(Offset at, {bool nearest = false}) {
+  int? hit(Offset at, {bool nearest = false, bool symbolOnly = false}) {
     if (!scroll.hasClients || rows.isEmpty) return null;
     final y = at.dy + scroll.offset;
     var lo = 0, hi = rows.length;
@@ -285,7 +292,21 @@ class _ScoreEditorPageState extends State<ScoreEditorPage> {
     final best = notes.reduce(
       (a, b) => (a.x - x).abs() <= (b.x - x).abs() ? a : b,
     );
-    return offsets[row.page] + best.glyph.mark.event;
+    final index = offsets[row.page] + best.glyph.mark.event;
+    if (symbolOnly) {
+      final local = Offset(x, (y - row.top - row.inset) / scale);
+      final arc = selectedArc;
+      final handle =
+          tool == _Tool.arc &&
+          arc != null &&
+          (global(arc.start) == index || global(arc.end) == index) &&
+          (x - best.x).abs() < 12 &&
+          (local.dy - 17).abs() < 12;
+      if (!handle && !row.line.staffNoteTarget(best).contains(local)) {
+        return null;
+      }
+    }
+    return index;
   }
 
   void moveRange(int index) {
@@ -298,15 +319,31 @@ class _ScoreEditorPageState extends State<ScoreEditorPage> {
   }
 
   void start(PointerDownEvent e) {
-    if (finger != null || e.buttons != kPrimaryButton) return;
-    finger = e.pointer;
+    if (e.buttons != kPrimaryButton) return;
+    if (contacts.isNotEmpty && e.kind != PointerDeviceKind.touch) return;
+    contacts[e.pointer] = e.localPosition;
+    if (contacts.length > 1) {
+      if (!scrolling) beginScrolling();
+      return;
+    }
+    if (scroll.position.isScrollingNotifier.value) scroll.jumpTo(scroll.offset);
     down = pointer = e.localPosition;
+    selectionAtDown = (
+      left: left,
+      right: right,
+      scope: scope,
+      arc: selectedArc,
+    );
     moved = false;
     previewSteps = 0;
     pitchPreview = null;
     origin = hit(down);
     fixed = null;
-    scrolling = origin == null;
+    scrolling = false;
+    editDrag =
+        origin != null &&
+        (tool != _Tool.pitch || origin == current) &&
+        hit(down, symbolOnly: true) != null;
     if (origin == null) return;
     if (tool == _Tool.arc) {
       final candidates = widget.pages
@@ -326,6 +363,75 @@ class _ScoreEditorPageState extends State<ScoreEditorPage> {
     }
   }
 
+  void discardEditGesture() {
+    autoScroll?.cancel();
+    autoScroll = null;
+    origin = fixed = null;
+    previewSteps = 0;
+    pitchPreview = null;
+    left = selectionAtDown.left;
+    right = selectionAtDown.right;
+    scope = selectionAtDown.scope;
+    selectedArc = selectionAtDown.arc;
+  }
+
+  void beginScrolling() {
+    scrolling = true;
+    setState(discardEditGesture);
+  }
+
+  void pan(PointerMoveEvent e, double dy) {
+    if (dy == 0 || !scroll.hasClients) return;
+    if (canvasDrag == null) {
+      panDistance = 0;
+      panVelocity = VelocityTracker.withKind(e.kind);
+      canvasDrag = scroll.position.drag(
+        DragStartDetails(
+          globalPosition: e.position,
+          kind: e.kind,
+          sourceTimeStamp: e.timeStamp,
+        ),
+        () => canvasDrag = null,
+      );
+    }
+    panDistance += dy;
+    panVelocity!.addPosition(e.timeStamp, Offset(0, panDistance));
+    canvasDrag!.update(
+      DragUpdateDetails(
+        globalPosition: e.position,
+        sourceTimeStamp: e.timeStamp,
+        delta: Offset(0, dy),
+        primaryDelta: dy,
+      ),
+    );
+  }
+
+  void finishPan(PointerEvent e) {
+    final drag = canvasDrag, tracker = panVelocity;
+    panVelocity = null;
+    if (drag == null || tracker == null) return;
+    if (e is PointerCancelEvent) {
+      drag.cancel();
+      return;
+    }
+    tracker.addPosition(e.timeStamp, Offset(0, panDistance));
+    final physics = scroll.position.physics;
+    final velocity = tracker.getVelocity().pixelsPerSecond.dy;
+    final speed =
+        e.kind == PointerDeviceKind.touch &&
+            velocity.abs() >= physics.minFlingVelocity
+        ? velocity
+              .clamp(-physics.maxFlingVelocity, physics.maxFlingVelocity)
+              .toDouble()
+        : 0.0;
+    drag.end(
+      DragEndDetails(
+        primaryVelocity: speed,
+        velocity: Velocity(pixelsPerSecond: Offset(0, speed)),
+      ),
+    );
+  }
+
   void shiftScroll(double dy) {
     if (scroll.hasClients) {
       scroll.jumpTo(
@@ -335,13 +441,21 @@ class _ScoreEditorPageState extends State<ScoreEditorPage> {
   }
 
   void move(PointerMoveEvent e) {
-    if (finger != e.pointer) return;
+    final previous = contacts[e.pointer];
+    if (previous == null) return;
     final at = e.localPosition, delta = at - down;
-    if (!moved && delta.distance < 4) return;
-    if (!moved && tool == _Tool.pitch && origin != current) scrolling = true;
-    moved = true;
+    contacts[e.pointer] = at;
     if (scrolling) {
-      shiftScroll(pointer.dy - at.dy);
+      // A contact contributes its share of the centroid movement. Adding or
+      // lifting a finger never changes the offset by itself.
+      pan(e, (at.dy - previous.dy) / contacts.length);
+      return;
+    }
+    if (!moved && delta.distance < 4) return;
+    moved = true;
+    if (!editDrag) {
+      beginScrolling();
+      pan(e, delta.dy);
     } else if (tool == _Tool.pitch) {
       final steps = (-delta.dy / (4 * scale)).round().clamp(-42, 42);
       if (steps != previewSteps) {
@@ -381,16 +495,24 @@ class _ScoreEditorPageState extends State<ScoreEditorPage> {
     pointer = at;
   }
 
-  void end(PointerUpEvent e) {
-    if (e.pointer != finger) return;
+  void end(PointerEvent e) {
+    if (contacts.remove(e.pointer) == null || contacts.isNotEmpty) return;
+    if (scrolling) {
+      finishPan(e);
+      scrolling = false;
+      return;
+    }
+    if (e is PointerCancelEvent) {
+      setState(discardEditGesture);
+      return;
+    }
     final from = origin, delta = previewSteps, wasMove = moved;
     autoScroll?.cancel();
     autoScroll = null;
-    finger = null;
     origin = null;
     previewSteps = 0;
     pitchPreview = null;
-    if (from == null || scrolling) {
+    if (from == null) {
       setState(() {});
       return;
     }
@@ -750,178 +872,153 @@ class _ScoreEditorPageState extends State<ScoreEditorPage> {
               ),
             ),
             Expanded(
-              child: Container(
-                color: card,
+              child: _EditorScrollSurface(
+                key: const ValueKey('score-editor-canvas'),
+                controller: scroll,
                 child: LayoutBuilder(
                   builder: (_, box) {
                     final w = box.maxWidth;
                     arrange(w);
                     return Listener(
-                      key: const ValueKey('score-editor-canvas'),
                       behavior: HitTestBehavior.opaque,
                       onPointerDown: start,
                       onPointerMove: move,
                       onPointerUp: end,
-                      onPointerCancel: (e) {
-                        if (finger != e.pointer) return;
-                        autoScroll?.cancel();
-                        autoScroll = null;
-                        setState(() {
-                          finger = null;
-                          origin = null;
-                          previewSteps = 0;
-                          pitchPreview = null;
-                        });
-                      },
-                      onPointerSignal: (e) {
-                        if (e is PointerScrollEvent) {
-                          shiftScroll(e.scrollDelta.dy);
-                        }
-                      },
-                      child: Scrollbar(
+                      onPointerCancel: end,
+                      child: ListView.builder(
                         controller: scroll,
-                        thumbVisibility: true,
-                        child: ListView.builder(
-                          controller: scroll,
-                          physics: const NeverScrollableScrollPhysics(),
-                          itemCount: rows.length,
-                          itemBuilder: (_, i) {
-                            final r = rows[i], base = offsets[r.page];
-                            final highlight = tool == _Tool.range
-                                ? scoped()
-                                : (start: left, end: right + 1);
-                            final range = (
-                              start: highlight.start - base,
-                              end: highlight.end - base,
-                            );
-                            final m = r.line.notes
-                                .where(
-                                  (v) => v.glyph.mark.event == current - base,
-                                )
-                                .firstOrNull;
-                            return Column(
-                              crossAxisAlignment: CrossAxisAlignment.stretch,
-                              children: [
-                                if (r.inset > 0)
-                                  SizedBox(
-                                    height: r.inset,
-                                    child: Align(
-                                      alignment: Alignment.centerLeft,
-                                      child: Padding(
-                                        padding: const EdgeInsets.only(
-                                          left: 11,
-                                        ),
-                                        child: Text(
-                                          '第 ${r.page + 1} 页  ·  ${widget.pages[r.page].name}',
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: const TextStyle(
-                                            fontSize: 12,
-                                            color: muted,
-                                          ),
-                                        ),
-                                      ),
-                                    ),
-                                  ),
+                        itemCount: rows.length,
+                        itemExtentBuilder: (i, _) {
+                          final row = rows.elementAtOrNull(i);
+                          return row == null
+                              ? null
+                              : row.inset + row.line.height * scale;
+                        },
+                        itemBuilder: (_, i) {
+                          final r = rows[i], base = offsets[r.page];
+                          final highlight = tool == _Tool.range
+                              ? scoped()
+                              : (start: left, end: right + 1);
+                          final range = (
+                            start: highlight.start - base,
+                            end: highlight.end - base,
+                          );
+                          final m = r.line.notes
+                              .where(
+                                (v) => v.glyph.mark.event == current - base,
+                              )
+                              .firstOrNull;
+                          return Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              if (r.inset > 0)
                                 SizedBox(
-                                  height: r.line.height * scale,
-                                  child: FittedBox(
-                                    fit: BoxFit.fill,
-                                    child: SizedBox(
-                                      width: w / scale,
-                                      height: r.line.height,
-                                      child: Stack(
-                                        clipBehavior: Clip.none,
-                                        children: [
-                                          Positioned.fill(
-                                            child: CustomPaint(
-                                              key: ValueKey('editor-staff-$i'),
-                                              painter: JianpuLinePainter(
-                                                r.line,
-                                                const TextSelection.collapsed(
-                                                  offset: -1,
-                                                ),
-                                                range,
-                                                (m) => go(base + m.event),
-                                                pendingEvents: {
-                                                  for (final note
-                                                      in r.line.notes)
-                                                    if (anchors[base +
-                                                                note
-                                                                    .glyph
-                                                                    .mark
-                                                                    .event]
-                                                            ?.reason !=
-                                                        null)
-                                                      note.glyph.mark.event,
-                                                },
-                                              ),
-                                            ),
-                                          ),
-                                          if (tool == _Tool.arc &&
-                                              selectedArc != null)
-                                            for (final p in r.line.notes.where(
-                                              (p) =>
-                                                  !p.glyph.mark.isHold &&
-                                                  (base + p.glyph.mark.event ==
-                                                          global(
-                                                            selectedArc!.start,
-                                                          ) ||
-                                                      base +
-                                                              p
-                                                                  .glyph
-                                                                  .mark
-                                                                  .event ==
-                                                          global(
-                                                            selectedArc!.end,
-                                                          )),
-                                            ))
-                                              Positioned(
-                                                left: p.x - 4,
-                                                top: 13,
-                                                child: IgnorePointer(
-                                                  child: Container(
-                                                    width: 8,
-                                                    height: 8,
-                                                    decoration:
-                                                        const BoxDecoration(
-                                                          shape:
-                                                              BoxShape.circle,
-                                                          color: sea,
-                                                        ),
-                                                  ),
-                                                ),
-                                              ),
-                                          if (m != null &&
-                                              previewPosition != null)
-                                            Positioned(
-                                              left: m.x - 5,
-                                              top:
-                                                  r.line.staffY(
-                                                    previewPosition,
-                                                  ) -
-                                                  3,
-                                              child: Container(
-                                                width: 10,
-                                                height: 7,
-                                                decoration: const BoxDecoration(
-                                                  color: accent,
-                                                  borderRadius:
-                                                      BorderRadius.all(
-                                                        Radius.elliptical(6, 4),
-                                                      ),
-                                                ),
-                                              ),
-                                            ),
-                                        ],
+                                  height: r.inset,
+                                  child: Align(
+                                    alignment: Alignment.centerLeft,
+                                    child: Padding(
+                                      padding: const EdgeInsets.only(left: 11),
+                                      child: Text(
+                                        '第 ${r.page + 1} 页  ·  ${widget.pages[r.page].name}',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: const TextStyle(
+                                          fontSize: 12,
+                                          color: muted,
+                                        ),
                                       ),
                                     ),
                                   ),
                                 ),
-                              ],
-                            );
-                          },
-                        ),
+                              SizedBox(
+                                height: r.line.height * scale,
+                                child: FittedBox(
+                                  fit: BoxFit.fill,
+                                  child: SizedBox(
+                                    width: w / scale,
+                                    height: r.line.height,
+                                    child: Stack(
+                                      clipBehavior: Clip.none,
+                                      children: [
+                                        Positioned.fill(
+                                          child: CustomPaint(
+                                            key: ValueKey('editor-staff-$i'),
+                                            painter: JianpuLinePainter(
+                                              r.line,
+                                              const TextSelection.collapsed(
+                                                offset: -1,
+                                              ),
+                                              range,
+                                              (m) => go(base + m.event),
+                                              pendingEvents: {
+                                                for (final note in r.line.notes)
+                                                  if (anchors[base +
+                                                              note
+                                                                  .glyph
+                                                                  .mark
+                                                                  .event]
+                                                          ?.reason !=
+                                                      null)
+                                                    note.glyph.mark.event,
+                                              },
+                                            ),
+                                          ),
+                                        ),
+                                        if (tool == _Tool.arc &&
+                                            selectedArc != null)
+                                          for (final p in r.line.notes.where(
+                                            (p) =>
+                                                !p.glyph.mark.isHold &&
+                                                (base + p.glyph.mark.event ==
+                                                        global(
+                                                          selectedArc!.start,
+                                                        ) ||
+                                                    base + p.glyph.mark.event ==
+                                                        global(
+                                                          selectedArc!.end,
+                                                        )),
+                                          ))
+                                            Positioned(
+                                              left: p.x - 4,
+                                              top: 13,
+                                              child: IgnorePointer(
+                                                child: Container(
+                                                  width: 8,
+                                                  height: 8,
+                                                  decoration:
+                                                      const BoxDecoration(
+                                                        shape: BoxShape.circle,
+                                                        color: sea,
+                                                      ),
+                                                ),
+                                              ),
+                                            ),
+                                        if (m != null &&
+                                            previewPosition != null)
+                                          Positioned(
+                                            left: m.x - 5,
+                                            top:
+                                                r.line.staffY(previewPosition) -
+                                                3,
+                                            child: Container(
+                                              width: 10,
+                                              height: 7,
+                                              decoration: const BoxDecoration(
+                                                color: accent,
+                                                borderRadius: BorderRadius.all(
+                                                  Radius.elliptical(6, 4),
+                                                ),
+                                              ),
+                                            ),
+                                          ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          );
+                        },
                       ),
                     );
                   },
@@ -943,7 +1040,8 @@ class _ScoreEditorPageState extends State<ScoreEditorPage> {
                   _SelectedNoteReadings(pitchPreview ?? n, sig),
                   if (tool == _Tool.pitch) ...[
                     const Text(
-                      '点音后上下拖动改音高，点下方记号改升降。',
+                      '单指滑动谱面翻页，拖动已选音改音高。双指可在任意音符上翻页。',
+                      textAlign: TextAlign.center,
                       style: TextStyle(fontSize: 12, color: muted),
                     ),
                     Wrap(
@@ -990,7 +1088,7 @@ class _ScoreEditorPageState extends State<ScoreEditorPage> {
                     ),
                   ] else if (tool == _Tool.range) ...[
                     Text(
-                      '已选 ${scoped().end - scoped().start} 音，拖过音符选择范围。',
+                      '已选 ${scoped().end - scoped().start} 音，拖过音符选段，双指上下翻页。',
                       style: const TextStyle(fontSize: 12, color: muted),
                     ),
                     Wrap(
@@ -1022,7 +1120,7 @@ class _ScoreEditorPageState extends State<ScoreEditorPage> {
                     ),
                   ] else ...[
                     const Text(
-                      '从起音拖到末音。拖动已有连线的端点可调整范围。',
+                      '从起音拖到末音，拖动端点可调整连线。双指上下翻页。',
                       style: TextStyle(fontSize: 12, color: muted),
                     ),
                     Wrap(
@@ -1073,6 +1171,45 @@ class _ScoreEditorPageState extends State<ScoreEditorPage> {
       ),
     );
   }
+}
+
+class _EditorScrollSurface extends StatelessWidget {
+  const _EditorScrollSurface({
+    super.key,
+    required this.controller,
+    required this.child,
+  });
+  final ScrollController controller;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => ScrollConfiguration(
+    // Direct contacts can also edit notes. Wheel and trackpad events use the list.
+    behavior: ScrollConfiguration.of(context).copyWith(
+      scrollbars: false,
+      dragDevices: const {PointerDeviceKind.trackpad},
+    ),
+    child: RawScrollbar(
+      controller: controller,
+      interactive: true,
+      thumbVisibility: true,
+      trackVisibility: true,
+      scrollbarOrientation: ScrollbarOrientation.right,
+      thickness: 10,
+      minThumbLength: 40,
+      crossAxisMargin: 2,
+      mainAxisMargin: 2,
+      radius: const Radius.circular(5),
+      thumbColor: muted,
+      trackColor: line,
+      trackBorderColor: Colors.transparent,
+      child: ColoredBox(
+        color: card,
+        // Keep the thumb's expanded touch target outside the note gesture area.
+        child: Padding(padding: const EdgeInsets.only(right: 32), child: child),
+      ),
+    ),
+  );
 }
 
 class _EditorControls extends StatelessWidget {

@@ -273,6 +273,9 @@ void main() {
     await click(t, '播放选段');
     expect(output.starts, 2);
     await click(t, '停止播放');
+    // Closing the page queues its last save. Read behind it before deleting
+    // the test library, whose lock file cannot be removed while open on Windows.
+    await t.pumpWidget(const SizedBox());
     await drive(t, () async {
       final entry = (await library.recent()).single;
       final stored = (await library.open(entry.id!)).book.pages;
@@ -283,7 +286,6 @@ void main() {
       );
       expect(images.every((f) => !File(f.path).existsSync()), isTrue);
     });
-    await t.pumpWidget(const SizedBox());
     expect(t.takeException(), isNull);
   });
 

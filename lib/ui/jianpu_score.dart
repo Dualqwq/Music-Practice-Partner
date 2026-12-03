@@ -231,6 +231,23 @@ class JianpuLine {
   final List<PlacedGlyph> notes;
   final double y, height;
   double staffY(int position) => y + _staffY(position);
+
+  Rect staffNoteTarget(PlacedGlyph note) {
+    final glyph = note.glyph, positions = glyph.positions;
+    var top = y - 8, bottom = y + 8;
+    if (positions.isNotEmpty) {
+      top = staffY(positions.last);
+      bottom = staffY(positions.first);
+      if (_staffDuration(glyph.mark.beats).base < 4) {
+        if ((positions.first + positions.last) / 2 < 4) {
+          top -= _staffStem;
+        } else {
+          bottom += _staffStem;
+        }
+      }
+    }
+    return Rect.fromLTRB(note.x - 14, top - 7, note.x + 14, bottom + 7);
+  }
 }
 
 class JianpuLayout {

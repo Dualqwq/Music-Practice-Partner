@@ -15,6 +15,7 @@ class NotationScope extends InheritedTheme {
 }
 
 const _staffGap = 8.0;
+const _staffStem = 3.1 * _staffGap;
 
 class StaffAccidentalIcon extends StatelessWidget {
   const StaffAccidentalIcon(this.sign, {super.key});
@@ -278,8 +279,7 @@ void _paintStaff(
       if (!whole) {
         final sx = x + (up ? halfWidth : -halfWidth);
         final root = mid + _staffY(up ? low : high);
-        final tip =
-            mid + _staffY(up ? high : low) + (up ? -1 : 1) * _staffGap * 3.1;
+        final tip = mid + _staffY(up ? high : low) + (up ? -1 : 1) * _staffStem;
         stems.add((
           i: i,
           x: sx,
