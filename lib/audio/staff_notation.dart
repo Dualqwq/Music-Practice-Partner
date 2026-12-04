@@ -165,6 +165,10 @@ class StaffSignature {
   List<WrittenPitch> writtenPitches(ScoreNote note) {
     final pitches = note.pitches;
     if (pitches.isEmpty) return const [];
+    if (note.voices case final voices?) {
+      final names = voices.spellings;
+      return [for (final pitch in pitches) written(pitch, names[pitch])];
+    }
     final tonic = note.head?.tonic ?? 60 + tonicClass;
     if (pitches.length == 1) {
       return [writtenFromSource(pitches.single, tonic, note.label)];

@@ -33,7 +33,7 @@ ScoreDraft? _readPrintedStaff(Uint8List gray, int w, int h, String models) {
     if (raw.startsWith('!')) {
       throw FormatException('五线谱识别失败 · ${raw.substring(1)}');
     }
-    return decodeStaffReads(jsonDecode(raw) as List, w, h);
+    return decodeStaffReads(jsonDecode(raw) as List, w, h, gray: gray);
   } finally {
     calloc.free(dir);
     calloc.free(pixels);
@@ -268,7 +268,12 @@ List<_StaffEvent> _voteStaffBar(List<List<_StaffEvent>> choices, double meter) {
 
 /// Fuse readings by their printed bar and account for every chord as one onset.
 /// Attention coordinates are in original page units after undoing the crop.
-ScoreDraft? decodeStaffReads(List<dynamic> rows, int w, int h) {
+ScoreDraft? decodeStaffReads(
+  List<dynamic> rows,
+  int w,
+  int h, {
+  Uint8List? gray,
+}) {
   if (rows.isEmpty) return null;
   final keys = <int, int>{},
       clefs = <String, int>{},
@@ -314,10 +319,29 @@ ScoreDraft? decodeStaffReads(List<dynamic> rows, int w, int h) {
       arcs = <ScoreArc>[],
       rests = <RestRun>[],
       lines = <String>[];
+  final staffRows = <_PrintedRow>[];
   int? openSlur;
   for (final row in rows) {
     final slices = (row['bars'] as List),
         mids = (row['mid'] as List).cast<num>();
+    final rowClefs = <String, int>{};
+    for (final scan in row['reads'] as List) {
+      for (final token in scan) {
+        final name = token[0] as String;
+        if (name.startsWith('clef_')) {
+          vote(rowClefs, name);
+          break;
+        }
+      }
+    }
+    final rowClef = winner(
+      rowClefs,
+      'clef_${signature.clef == StaffClef.bass ? 'F4' : 'G2'}',
+    );
+    final opticalStaff = StaffSignature(
+      clef: rowClef.startsWith('clef_F') ? StaffClef.bass : StaffClef.treble,
+      fifths: signature.fifths,
+    );
     final unit = (row['gap'] as num).toDouble(), dx = unit * h / w;
     final scans = [for (final seq in (row['reads'] as List)) _staffGroups(seq)];
     if (scans.every((s) => s.isEmpty)) continue;
@@ -413,8 +437,8 @@ ScoreDraft? decodeStaffReads(List<dynamic> rows, int w, int h) {
           final steps = [
             for (final name in e.names)
               if (name != '?')
-                signature.written(parseStaffPitch(name), name).degree -
-                    signature.bottomDegree,
+                opticalStaff.written(parseStaffPitch(name), name).degree -
+                    opticalStaff.bottomDegree,
           ];
           final top =
               mid + (steps.isEmpty ? -.8 : 2.0 - steps.last * .5) * unit;
@@ -442,12 +466,21 @@ ScoreDraft? decodeStaffReads(List<dynamic> rows, int w, int h) {
         written.add('${tokens.join(' ')} |');
       }
     }
-    if (written.isNotEmpty) lines.add(written.join(' '));
+    if (written.isNotEmpty) {
+      lines.add(written.join(' '));
+      staffRows.add((
+        left: dividers.first,
+        right: dividers.last,
+        gap: unit,
+        mids: mids.map((v) => v.toDouble()).toList(),
+      ));
+    }
   }
   if (boxes.isEmpty) return null;
-  return ScoreDraft(
+  final draft = ScoreDraft(
     lines.join('\n'),
-    '已按五线谱识读 ${lines.length} 行、${boxes.length} 个音符或休止。',
+    '已按五线谱识读 ${lines.length} 行、${boxes.length} 个音符或休止。'
+    '${lines.any((s) => s.contains('[')) ? ' 已识别同拍高低声部。' : ''}',
     boxes,
     w / h,
     warnings,
@@ -458,4 +491,7 @@ ScoreDraft? decodeStaffReads(List<dynamic> rows, int w, int h) {
     rests,
     signature,
   );
+  return gray == null
+      ? draft
+      : _pairPrintedRows(draft, gray, w, h, staves: staffRows);
 }

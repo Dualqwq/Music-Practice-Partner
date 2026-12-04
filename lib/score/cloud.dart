@@ -167,6 +167,9 @@ Future<ScoreDraft> readCloudScore(
           'and printed key before assigning pitch. Verify a multi-measure rest against its '
           'printed number. Attach small grace notes to the following principal note and '
           'check beat totals while retaining written pickups and incomplete final bars. '
+          'For visibly linked upper and lower parts, align their beats. Use [lower&upper] '
+          'at each change, 0 for a resting part and = before a continuing pitch. '
+          'Keep part identity through a crossing. Successive solo lines remain in reading order. '
           'Use only evidence visible in the image.',
         ),
         const CloudPart.text(
@@ -388,6 +391,10 @@ Future<ScoreDraft> _reviewLocatedScore(
         ],
     ];
     final parts = <CloudPart>[
+      if (band.notes.any((i) => tokens[i][0]!.contains('&')))
+        const CloudPart.text(
+          'Preserve both parts of each [lower&upper] candidate. A 0 is a rest in that part and = continues its preceding pitch.',
+        ),
       CloudPart.text(
         'Inspect the actual numbered music glyphs against these local candidates [id, notation, x, y] in the music crop, coordinates 0..1000. Read only printed melody/rests. Use the exact supplied IDs. Report edits only for clearly different pitch, duration, or ornament, unsure IDs for ambiguous symbols, or the adjacent ID for a missed/extra note. Each edit token is exactly one playable token: digits 1..7, 0 for rest, optional #/b before digit, . per upper octave, comma per lower octave, _ per beam, middle dot for dotted duration, or :beats. Attach clearly printed grace notes to their main note ({2 3}5 or 5>{6}) and use ~tr, ~mord, ~lower, ~turn for a trill, upper mordent, lower mordent, or turn after duration marks. Keep a single ID for the entire decorated note. Ignore bowing, fingerings and dynamics. Do not count a wedge as an octave dot. Ignore extension dashes when checking a candidate. Preserve printed ties and propagate accidentals within the bar. Empty edits or unsure are valid. tonic is only a clearly printed key in the separate header image; use an empty string otherwise. Local candidates: ${jsonEncode(observations)}',
       ),

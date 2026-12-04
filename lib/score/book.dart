@@ -399,6 +399,7 @@ List<List<Map<String, dynamic>>> _staffBars(
     final n = score.notes[mark.event], ornament = n.ornament;
     bars.last.add({
       'pitches': mark.isHold ? <String>[] : (n.staff ?? sig).spell(n),
+      if (!mark.isHold && n.voices != null) 'voices': n.voices!.token,
       'beats': staffBeatText(mark.beats),
       if (mark.isHold) 'hold': true,
       if (mark.spelling.startsWith('?')) 'unknown': true,
@@ -455,6 +456,22 @@ String _staffSource(dynamic bars) {
             value = pitches.length == 1
                 ? pitches.first
                 : '[${pitches.join('+')}]';
+          }
+          final voicing = e['voices'];
+          if (voicing != null) {
+            if (voicing is! String ||
+                !voicing.startsWith('[') ||
+                !voicing.endsWith(']')) {
+              bad();
+            }
+            final parts = StaffVoices.parse(
+              voicing.substring(1, voicing.length - 1),
+            );
+            final declared =
+                pitches.cast<String>().map(parseStaffPitch).toList()..sort();
+            if (declared.join(',') == parts.pitches.join(',')) {
+              value = parts.token;
+            }
           }
           if (beats != '1') value += ':$beats';
           if (e['before'] != null) value = '{${group(e['before'])}}$value';

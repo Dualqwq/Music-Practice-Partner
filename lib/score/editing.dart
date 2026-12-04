@@ -254,16 +254,22 @@ class ScoreEdits {
     if (n.lowerPitches.isNotEmpty && midi <= n.lowerPitches.last) {
       throw const FormatException('主音需高于和弦中的其他音');
     }
-    final head = pitches.length < 2
-        ? pitch
-        : '[${[...pitches.take(pitches.length - 1), pitch].join('+')}]';
+    final voices = n.voices?.replaceTop(pitch);
+    final head =
+        voices?.token ??
+        (pitches.length < 2
+            ? pitch
+            : '[${[...pitches.take(pitches.length - 1), pitch].join('+')}]');
     final forced = chooseSign ? sign : existing;
     return ScoreNote(
-      midi,
+      voices?.pitches.lastOrNull ?? midi,
       n.beats,
       notation: head,
       measure: n.measure,
-      lowerPitches: n.lowerPitches,
+      lowerPitches: voices == null
+          ? n.lowerPitches
+          : voices.pitches.take(voices.pitches.length - 1).toList(),
+      voices: voices,
       ornament: n.ornament,
       staff: sig,
       head: (
@@ -346,11 +352,14 @@ class ScoreEdits {
           parseStaffPitch(names[k]);
         }
       }
-      final name = names.isEmpty
-          ? (head.spelling.startsWith('?') ? '?' : '0')
-          : names.length == 1
-          ? names.single
-          : '[${names.join('+')}]';
+      final byPitch = Map.fromIterables(n.pitches, names);
+      final name =
+          n.voices?.mapPitches((p) => byPitch[parseStaffPitch(p)]!).token ??
+          (names.isEmpty
+              ? (head.spelling.startsWith('?') ? '?' : '0')
+              : names.length == 1
+              ? names.single
+              : '[${names.join('+')}]');
       if (meters) {
         var remaining = n.beats, firstPart = true;
         while (remaining > 1e-8) {

@@ -13,12 +13,13 @@ part 'staff_reader.dart';
 part 'photograph.dart';
 part 'verified_photo.dart';
 part 'photo_marks.dart';
+part 'voice_reader.dart';
 
 /// Character positions in the displayed source, including unreadable glyphs.
 List<RegExpMatch> scoreTokens(String text) {
   final header = RegExp(r'^\s*1\s*=\s*[A-Ga-g][#b♯♭]?[1-7]?').firstMatch(text);
   return RegExp(
-    r"""(?:\{[^{}|\r\n]*\}[ \t]*)?(?:\[[A-Ga-g0-8#b♯♭♮+ ]+\]|[#b♯♭♮]?[0-7]|[A-Ga-g](?:##|bb|[#b♯♭♮]?)[0-8]|[Rr?])(?:\\?_|[/.,'′’·＿，])*(?::\d+(?:\.\d+)?(?:/\d+)?)?(?:~(?:tr|mord|lower|turn|颤音|上波音|下波音|回音))?(?:>\{[^{}|\r\n]*\})?""",
+    r"""(?:\{[^{}|\r\n]*\}[ \t]*)?(?:\[[^\[\]\r\n|]+\]|[#b♯♭♮]?[0-7]|[A-Ga-g](?:##|bb|[#b♯♭♮]?)[0-8]|[Rr?])(?:\\?_|[/.,'′’·＿，])*(?::\d+(?:\.\d+)?(?:/\d+)?)?(?:~(?:tr|mord|lower|turn|颤音|上波音|下波音|回音))?(?:>\{[^{}|\r\n]*\})?""",
   ).allMatches(text, header?.end ?? 0).toList();
 }
 
@@ -354,7 +355,7 @@ ScoreDraft recognize(
       }
     }
   }
-  final staff = _staffDraft(ink, w, h);
+  final staff = _staffDraft(ink, gray, w, h);
   if (staff != null) return staff;
   final atlas = (jsonDecode(templates) as List).cast<List>();
   final photo = _photoDraft(gray, w, h, atlas);
@@ -371,12 +372,13 @@ ScoreDraft recognize(
             (ref.length < 4 || ref[3] != 'clean'))
           _Stencil(ref),
     ];
-    return _completePrintedMarks(
+    final marked = _completePrintedMarks(
       gray,
       w,
       h,
       _verifyPhotograph(layout, gray, w, h, digits),
     );
+    return _pairPrintedRows(marked, gray, w, h);
   }
   final shapes = _components(ink, w, h);
   final refs = atlas.where((r) => r[0] is int && r[0] < 8).toList();
@@ -542,17 +544,18 @@ ScoreDraft recognize(
     throw const FormatException('没有找到清晰的音符行。请裁出正对的印刷谱行，或在下方手动输入');
   }
   final message = doubtful > 0 ? '有 $doubtful 个字形需要核对。' : '请核对调号、八度点和时值线。';
-  return _completePrintedMarks(
+  final marked = _completePrintedMarks(
     gray,
     w,
     h,
     ScoreDraft(lines.join('\n'), '简谱草稿 · $message', noteBounds, w / h, review),
   );
+  return _pairPrintedRows(marked, gray, w, h);
 }
 
 // A five-line staff gives an explicit spatial pitch scale. This reader targets
-// horizontal, single-voice treble exercises, with an editable rhythm estimate.
-ScoreDraft? _staffDraft(Uint8List ink, int w, int h) {
+// horizontal treble exercises, with an editable rhythm estimate.
+ScoreDraft? _staffDraft(Uint8List ink, Uint8List gray, int w, int h) {
   final bands = <int>[];
   for (var y = 0; y < h; y++) {
     var covered = 0;
@@ -568,6 +571,7 @@ ScoreDraft? _staffDraft(Uint8List ink, int w, int h) {
   }
   final lines = <String>[];
   final noteBounds = <ui.Rect>[];
+  final rows = <_PrintedRow>[];
   for (var j = 0; j + 4 < bands.length; j++) {
     final gap = (bands[j + 4] - bands[j]) / 4;
     if (gap < 3 ||
@@ -629,9 +633,11 @@ ScoreDraft? _staffDraft(Uint8List ink, int w, int h) {
       staffStart++;
     }
     final tokens = <String>[];
-    var lastX = -100.0;
+    var onsetX = -100.0;
+    final chord = <int>[];
+    var duration = '';
     for (final b in boxes) {
-      if (b.cx < staffStart + gap * 3 || b.cx - lastX < gap * .73) continue;
+      if (b.cx < staffStart + gap * 3) continue;
       final cy = b.cy + y0, step = ((bottom - cy) / (gap / 2)).round();
       final scale = 2 + step; // E4 on the bottom line.
       const steps = [0, 2, 4, 5, 7, 9, 11];
@@ -640,23 +646,46 @@ ScoreDraft? _staffDraft(Uint8List ink, int w, int h) {
       final hollow =
           ink[cy.round() * w + b.cx.round()] == 0 &&
           !bands.any((p) => (p - cy).abs() < 1.2);
-      tokens.add(noteName(midi) + (hollow ? ':2' : ''));
-      noteBounds.add(
-        ui.Rect.fromLTRB(
-          b.x / w,
-          (b.y + y0) / h,
-          (b.right + 1) / w,
-          (b.bottom + y0 + 1) / h,
-        ),
+      final box = ui.Rect.fromLTRB(
+        b.x / w,
+        (b.y + y0) / h,
+        (b.right + 1) / w,
+        (b.bottom + y0 + 1) / h,
       );
-      lastX = b.cx;
+      if (b.cx - onsetX < gap * .73 && chord.isNotEmpty) {
+        if (chord.contains(midi)) continue;
+        chord.add(midi);
+        chord.sort();
+        tokens.last = '[${chord.map(noteName).join('+')}]$duration';
+        noteBounds.last = noteBounds.last.expandToInclude(box);
+      } else {
+        onsetX = b.cx;
+        chord
+          ..clear()
+          ..add(midi);
+        duration = hollow ? ':2' : '';
+        tokens.add('${noteName(midi)}$duration');
+        noteBounds.add(box);
+      }
     }
-    if (tokens.isNotEmpty) lines.add(tokens.join(' '));
+    if (tokens.isNotEmpty) {
+      lines.add(tokens.join(' '));
+      var right = w - 1;
+      while (right > staffStart && ink[top * w + right] == 0) {
+        right--;
+      }
+      rows.add((
+        left: staffStart / w,
+        right: right / w,
+        gap: gap / h,
+        mids: [(top + bottom) / (2 * h)],
+      ));
+    }
   }
   if (lines.isEmpty) return null;
-  return ScoreDraft(
+  final draft = ScoreDraft(
     lines.join('\n'),
-    '高音单声部草稿 · 按自然音读取，请校对调号、升降号、休止及拍长。',
+    '高音谱表草稿 · 按自然音读取，请校对调号、升降号、休止及拍长。',
     noteBounds,
     w / h,
     {for (var i = 0; i < noteBounds.length; i++) i: '请核对调号、变音与时值'},
@@ -667,4 +696,5 @@ ScoreDraft? _staffDraft(Uint8List ink, int w, int h) {
     const [],
     const StaffSignature(),
   );
+  return _pairPrintedRows(draft, gray, w, h, staves: rows);
 }

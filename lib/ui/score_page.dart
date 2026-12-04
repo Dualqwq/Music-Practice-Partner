@@ -64,6 +64,7 @@ class _ImageRequest {
   final bool wasPlaying;
   final String title;
   ScoreBook? unsavedDestination;
+  String? hint;
 }
 
 typedef _ImageNotice = ({String message, LibraryEntry? entry, int firstPage});
@@ -83,6 +84,7 @@ class _ScorePageState extends State<ScorePage> with WidgetsBindingObserver {
   int tonic = 62;
   int bpm = 80;
   Timbre timbre = Timbre.bowed;
+  ScoreVoice scoreVoice = ScoreVoice.both;
   bool playing = false, rendering = false, pickingImages = false;
   Completer<void>? _foreground, _appendCommit;
   bool get busy => _foreground != null;
@@ -250,6 +252,7 @@ class _ScorePageState extends State<ScorePage> with WidgetsBindingObserver {
                   head: n.head,
                   ornament: n.ornament,
                   lowerPitches: n.lowerPitches,
+                  voices: n.voices,
                   staff: n.staff,
                   printedAccidental: n.printedAccidental,
                   measure: n.measure + lastMeasure,
@@ -690,7 +693,7 @@ class _ScorePageState extends State<ScorePage> with WidgetsBindingObserver {
     sheets[page] = replacement;
   }
 
-  _ImageRequest _beginImages({bool append = false}) {
+  _ImageRequest _beginImages({bool append = false, String? hint}) {
     final job = _ImageRequest(
       activeBook?.id,
       _document,
@@ -700,7 +703,7 @@ class _ScorePageState extends State<ScorePage> with WidgetsBindingObserver {
       tonic,
       bpm,
       activeBook?.name ?? textName,
-    );
+    )..hint = hint;
     if (append && activeBook == null) job.unsavedDestination = _snapshot();
     setState(() => _imageRequest = job);
     return job;
@@ -884,8 +887,11 @@ class _ScorePageState extends State<ScorePage> with WidgetsBindingObserver {
           }
         }
         final pages = <ScoreSheet>[];
-        for (final file in files) {
+        for (final (index, file) in files.indexed) {
           if (!mounted) return;
+          setState(
+            () => job.hint = '正在识别 ${index + 1}/${files.length} · ${file.name}',
+          );
           ScoreDraft draft;
           try {
             draft = await reader(file.path);
@@ -899,6 +905,7 @@ class _ScorePageState extends State<ScorePage> with WidgetsBindingObserver {
           pages.add(ScoreSheet(file, draft));
         }
         if (!mounted) return;
+        setState(() => job.hint = null);
         final newBook = ScoreBook(
           pages,
           tonic: job.tonic,
@@ -962,12 +969,15 @@ class _ScorePageState extends State<ScorePage> with WidgetsBindingObserver {
   Future<void> cloudPage() async {
     final current = sheet;
     if (!_canRead || current?.file == null || !widget.cloudEnabled) return;
-    final service = widget.provider, job = _beginImages();
+    final service = widget.provider;
+    final job = _beginImages(
+      hint: '${service.label} 正在复核 · ${current!.file!.name}',
+    );
     final fallback = page > 0 ? sheets[page - 1].draft.tonic : null;
     try {
       final access = PracticeSettings.instance.reviewAccess(service);
       final result = await withScoreImages(
-        [current!.file!],
+        [current.file!],
         (files) => readCloudScore(
           files.single.path,
           apiKey: access.key,
@@ -1129,6 +1139,7 @@ class _ScorePageState extends State<ScorePage> with WidgetsBindingObserver {
           tempo.toDouble(),
           voice,
           a4: widget.a4,
+          voice: parsed.hasMultipleVoices ? scoreVoice : ScoreVoice.both,
         );
         if (!mounted) return;
         final dir = await output.scratch;
@@ -1331,6 +1342,19 @@ class _ScorePageState extends State<ScorePage> with WidgetsBindingObserver {
                           ),
                         ),
                 ),
+                if (_imageRequest?.hint case final hint?)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 4),
+                    child: Semantics(
+                      liveRegion: true,
+                      child: Text(
+                        hint,
+                        style: Theme.of(
+                          context,
+                        ).textTheme.bodySmall?.copyWith(color: muted),
+                      ),
+                    ),
+                  ),
                 const SizedBox(height: 13),
                 SegmentedButton<ScoreDisplay>(
                   key: const ValueKey('notation-mode'),
@@ -1996,6 +2020,10 @@ class _ScorePageState extends State<ScorePage> with WidgetsBindingObserver {
                               value: Timbre.sine,
                               child: Text('纯音'),
                             ),
+                            DropdownMenuItem(
+                              value: Timbre.solfege,
+                              child: Text('唱谱（唱名）'),
+                            ),
                           ],
                           onChanged: busy
                               ? null
@@ -2005,6 +2033,35 @@ class _ScorePageState extends State<ScorePage> with WidgetsBindingObserver {
                         ),
                       ],
                     ),
+                    if (parsed?.hasMultipleVoices == true)
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Text('声部  '),
+                          DropdownButton<ScoreVoice>(
+                            value: scoreVoice,
+                            items: const [
+                              DropdownMenuItem(
+                                value: ScoreVoice.both,
+                                child: Text('都唱'),
+                              ),
+                              DropdownMenuItem(
+                                value: ScoreVoice.upper,
+                                child: Text('高声部'),
+                              ),
+                              DropdownMenuItem(
+                                value: ScoreVoice.lower,
+                                child: Text('低声部'),
+                              ),
+                            ],
+                            onChanged: busy
+                                ? null
+                                : (v) {
+                                    if (v != null) update(() => scoreVoice = v);
+                                  },
+                          ),
+                        ],
+                      ),
                   ],
                 ),
                 Slider(
@@ -2036,11 +2093,24 @@ class _ScorePageState extends State<ScorePage> with WidgetsBindingObserver {
                       label: Text(
                         playing
                             ? '停止播放'
+                            : timbre == Timbre.solfege
+                            ? (partial ? '唱选段' : '唱谱')
                             : !partial
                             ? '播放乐谱'
                             : '播放选段',
                       ),
                     ),
+                    if (!playing && timbre != Timbre.solfege)
+                      OutlinedButton.icon(
+                        icon: const Icon(Icons.record_voice_over_outlined),
+                        label: Text(partial ? '唱选段' : '唱谱'),
+                        onPressed: busy || parsed == null || unknown
+                            ? null
+                            : () async {
+                                update(() => timbre = Timbre.solfege);
+                                await produce(false);
+                              },
+                      ),
                     OutlinedButton.icon(
                       onPressed:
                           busy || pickingImages || parsed == null || unknown

@@ -57,6 +57,16 @@ class Ornament {
   final List<GracePitch> before, after;
   final OrnamentKind? kind;
 
+  String around(String head, {bool absolute = false}) {
+    String group(List<GracePitch> notes) => notes
+        .map(
+          (p) => absolute ? noteName(p.midi).replaceAll('♯', '#') : p.spelling,
+        )
+        .join(' ');
+    return '${before.isEmpty ? '' : '{${group(before)}}'}$head'
+        '${kind == null ? '' : '~${kind!.code}'}${after.isEmpty ? '' : '>{${group(after)}}'}';
+  }
+
   bool soundsLike(Ornament? other) {
     bool samePitches(List<GracePitch> a, List<GracePitch> b) {
       if (a.length != b.length) return false;

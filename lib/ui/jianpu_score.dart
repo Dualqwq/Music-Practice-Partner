@@ -160,7 +160,9 @@ class JianpuGlyph {
         }
       }
     }
-    final ornament = mark.isHold ? null : score.notes[mark.event].ornament;
+    final ornament = mark.isHold
+        ? null
+        : note.ornament ?? note.voices?.displayOrnament;
     final groups =
         (ornament?.before.length ?? 0) + (ornament?.after.length ?? 0);
     final graceStep = groups == 0

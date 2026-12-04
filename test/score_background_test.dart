@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:xianyin/audio/device.dart';
+import 'package:xianyin/audio/music.dart';
 import 'package:xianyin/score/book.dart';
 import 'package:xianyin/score/library.dart';
 import 'package:xianyin/score/reader.dart';
@@ -17,6 +18,7 @@ class _Output implements ScoreAudioOutput {
   _Output(this.directory);
   final Directory directory;
   int starts = 0, stops = 0;
+  String? lastPath;
   @override
   bool playing = false;
   @override
@@ -24,6 +26,7 @@ class _Output implements ScoreAudioOutput {
   @override
   void play(String path, {double start = 0, double seconds = 0}) {
     expect(File(path).lengthSync(), greaterThan(44));
+    lastPath = path;
     playing = true;
     starts++;
   }
@@ -240,6 +243,7 @@ void main() {
     await mount(t, reader, count: 2);
     await click(t, '导入文字');
     final finished = await start(t, '追加谱页', reader);
+    expect(find.text('正在识别 1/2 · 新页0.png'), findsOneWidget);
     expect(button(t, '追加谱页').onPressed, isNull);
     expect(button(t, '乐谱修改器').onPressed, isNotNull);
     await t.enterText(find.byKey(const ValueKey('score-editor')), '7 6 | 5 4');
@@ -252,6 +256,8 @@ void main() {
       await reader.started[1].future;
     });
     await t.pump();
+    expect(find.text('正在识别 2/2 · 新页1.png'), findsOneWidget);
+    expect(find.text('正在识别 1/2 · 新页0.png'), findsNothing);
     expect(find.text('第 1 / 1 页'), findsOneWidget);
     expect(find.textContaining('/ 3 页'), findsNothing);
     expect(output.playing, isTrue);
@@ -260,6 +266,7 @@ void main() {
       await finished();
     });
     await t.pump();
+    expect(find.textContaining('正在识别'), findsNothing);
     expect(controller(t).text, '7 6 | 5 4');
     expect(find.text('第 1 / 3 页'), findsOneWidget);
     expect(output.stops, stops);
@@ -285,6 +292,44 @@ void main() {
         isTrue,
       );
       expect(images.every((f) => !File(f.path).existsSync()), isTrue);
+    });
+    expect(t.takeException(), isNull);
+  });
+
+  testWidgets('图片识谱后可直接切换三种唱谱声部，每次使用新选择的音频', (t) async {
+    final reader = _Reader(1);
+    await mount(t, reader);
+    expect(find.byType(DropdownButton<ScoreVoice>), findsNothing);
+    final done = await start(t, '导入谱图', reader);
+    const text = '[C4&G4] [=C4&A4]';
+    await drive(t, () async {
+      reader.answers.single.complete(const ScoreDraft(text, '双声部'));
+      await done();
+    });
+    await t.pump();
+    for (final (part, label) in [
+      (ScoreVoice.upper, '高声部'),
+      (ScoreVoice.lower, '低声部'),
+      (ScoreVoice.both, '都唱'),
+    ]) {
+      final select = find.byType(DropdownButton<ScoreVoice>);
+      await t.ensureVisible(select);
+      await t.tap(select);
+      await t.pumpAndSettle();
+      await t.tap(find.text(label).last);
+      await t.pumpAndSettle();
+      await click(t, '唱谱');
+      expect(
+        File(output.lastPath!).readAsBytesSync(),
+        orderedEquals(
+          renderWave(Score.parse(text), 80, Timbre.solfege, voice: part),
+        ),
+      );
+      await click(t, '停止播放');
+    }
+    await t.pumpWidget(const SizedBox());
+    await drive(t, () async {
+      await library.recent();
     });
     expect(t.takeException(), isNull);
   });

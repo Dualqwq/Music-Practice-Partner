@@ -4,6 +4,7 @@ import 'dart:typed_data';
 
 part 'ornament.dart';
 part 'staff_notation.dart';
+part 'score_voices.dart';
 
 const noteNames = [
   'C',
@@ -46,11 +47,13 @@ class ScoreNote {
     this.offsetBeats = 0,
     this.fullBeats,
     this.lowerPitches = const [],
+    this.voices,
     this.staff,
     this.printedAccidental,
   });
   final int? midi;
   final List<int> lowerPitches;
+  final StaffVoices? voices;
   final StaffSignature? staff;
   final int? printedAccidental;
   List<int> get pitches => midi == null ? const [] : [...lowerPitches, midi!];
@@ -175,6 +178,8 @@ class Score {
   final List<ScoreNote> notes;
   final int tonic;
   final List<ScoreMark> marks;
+  bool get hasMultipleVoices =>
+      notes.any((n) => n.voices != null || n.lowerPitches.isNotEmpty);
   double get beats => notes.fold(0.0, (a, n) => a + n.beats);
   NoteRange get fullRange => (start: 0, end: notes.length);
   NoteRange eventsForBars(NoteRange bars) =>
@@ -199,6 +204,7 @@ class Score {
           head: n.head,
           ornament: n.ornament,
           lowerPitches: n.lowerPitches,
+          voices: n.voices,
           staff: n.staff,
           printedAccidental: n.printedAccidental,
           offsetBeats:
@@ -301,6 +307,7 @@ class Score {
       i = match.end;
       int? midi;
       List<int> chord = const [];
+      StaffVoices? voices;
       if (match[2] != null && match[2] != '0') {
         midi =
             currentTonic +
@@ -309,11 +316,21 @@ class Score {
       } else if (match[3] != null) {
         midi = _letterMidi(match[3]!, match[4]!, int.parse(match[5]!));
       } else if (match[8] != null) {
-        chord = match[8]!.split('+').map(parseStaffPitch).toList()..sort();
-        if (chord.length < 2 || chord.toSet().length != chord.length) {
-          throw const FormatException('和音请写两个或更多不同音高，例如 [F#4+A4]');
+        final group = match[8]!;
+        if (group.contains('&')) {
+          voices = StaffVoices.parse(
+            group,
+            tonic: currentTonic,
+            legacyDots: legacyDots,
+          );
+          chord = voices.pitches;
+        } else {
+          chord = group.split('+').map(parseStaffPitch).toList()..sort();
+          if (chord.length < 2 || chord.toSet().length != chord.length) {
+            throw const FormatException('和音请写两个或更多不同音高，例如 [F#4+A4]');
+          }
         }
-        midi = chord.last;
+        midi = chord.lastOrNull;
       }
       double length = 1;
       while (i < text.length) {
@@ -386,6 +403,7 @@ class Score {
             head: prev.head,
             ornament: prev.ornament,
             lowerPitches: prev.lowerPitches,
+            voices: prev.voices,
             staff: prev.staff,
             printedAccidental: prev.printedAccidental,
             measure: prev.measure,
@@ -398,6 +416,9 @@ class Score {
             length,
             notation: text.substring(headStart, headEnd),
             ornament: ornament,
+            voices: voices?.shiftOctaves(
+              chord.isEmpty ? 0 : (midi! - chord.last) ~/ 12,
+            ),
             lowerPitches: [
               for (final v in chord.take(math.max(0, chord.length - 1)))
                 v + midi! - chord.last,
@@ -467,14 +488,15 @@ class Score {
   }
 }
 
-enum Timbre { sine, bowed }
+enum Timbre { sine, bowed, solfege }
 
 Future<Uint8List> renderInBackground(
   Score score,
   double bpm,
   Timbre timbre, {
   double a4 = 440,
-}) => Isolate.run(() => renderWave(score, bpm, timbre, a4: a4));
+  ScoreVoice voice = ScoreVoice.both,
+}) => Isolate.run(() => renderWave(score, bpm, timbre, a4: a4, voice: voice));
 
 /// PCM16, mono. Envelopes only change amplitude; all partials are integer multiples of f0.
 Uint8List renderWave(
@@ -483,7 +505,36 @@ Uint8List renderWave(
   Timbre timbre, {
   int sampleRate = 24000,
   double a4 = 440,
+  ScoreVoice voice = ScoreVoice.both,
 }) {
+  if (voice != ScoreVoice.both || score.notes.any((n) => n.voices != null)) {
+    Uint8List track(ScoreVoice part) => _renderNotes(
+      _voiceTrack(score, part, ensemble: voice == ScoreVoice.both),
+      bpm,
+      timbre,
+      sampleRate,
+      a4,
+    );
+    if (voice != ScoreVoice.both) return track(voice);
+    final upper = track(ScoreVoice.upper), lower = track(ScoreVoice.lower);
+    final a = ByteData.sublistView(upper), b = ByteData.sublistView(lower);
+    for (var i = 44; i < upper.length; i += 2) {
+      final mix =
+          (a.getInt16(i, Endian.little) + b.getInt16(i, Endian.little)) ~/ 2;
+      a.setInt16(i, mix, Endian.little);
+    }
+    return upper;
+  }
+  return _renderNotes(score, bpm, timbre, sampleRate, a4);
+}
+
+Uint8List _renderNotes(
+  Score score,
+  double bpm,
+  Timbre timbre,
+  int sampleRate,
+  double a4,
+) {
   final seconds = score.beats * 60 / bpm;
   if (!seconds.isFinite || bpm <= 0 || seconds > 600) {
     throw const FormatException('每次可生成最多 10 分钟的练习音频');
@@ -491,6 +542,7 @@ Uint8List renderWave(
   final frames = (sampleRate * seconds).round();
   final bytes = pcm16Wave(frames, sampleRate);
   final data = ByteData.sublistView(bytes);
+  final syllables = <(int, int), _SungSyllable>{};
   var start = 0;
   var beat = 0.0;
   final legato = List.filled(score.notes.length, false);
@@ -522,6 +574,22 @@ Uint8List renderWave(
       final release = sampleRate * (bowed ? .055 : .018);
       final fullSeconds = (note.fullBeats ?? note.beats) * 60 / bpm;
       final origin = (beat - note.beats - note.offsetBeats) * 60 / bpm;
+      _SungSyllable? singer(int midi) {
+        if (timbre != Timbre.solfege) return null;
+        final tonic = note.head?.tonic ?? score.tonic;
+        final sig = note.staff ?? StaffSignature.forTonic(tonic);
+        final written = sig.writtenPitches(note);
+        final index = note.pitches.indexOf(midi);
+        final degree = sig
+            .numbered(index < 0 ? sig.written(midi) : written[index], tonic)
+            .digit;
+        return syllables.putIfAbsent((
+          midi,
+          degree,
+        ), () => _SungSyllable(frequency(midi, a4), degree, sampleRate));
+      }
+
+      final lowerSingers = [for (final p in note.lowerPitches) singer(p)];
       final segments =
           note.ornament?.performance(
             note.midi!,
@@ -537,6 +605,7 @@ Uint8List renderWave(
         if (until <= cursor) continue;
         final hz = frequency(segment.midi, a4);
         final step = 2 * math.pi * hz / sampleRate;
+        final syllable = singer(segment.midi);
         final lowerSteps = [
           for (final pitch in note.lowerPitches)
             2 * math.pi * frequency(pitch, a4) / sampleRate,
@@ -550,7 +619,8 @@ Uint8List renderWave(
               joinOut ? 1.0 : (end - i - 1) / release,
             ),
           );
-          var wave = math.sin(p);
+          final age = (i - start) / sampleRate + note.offsetBeats * 60 / bpm;
+          var wave = syllable?.sample(p, age) ?? math.sin(p);
           if (bowed) {
             if (hz * 2 < sampleRate / 2) wave += .46 * math.sin(p * 2);
             if (hz * 3 < sampleRate / 2) wave += .31 * math.sin(p * 3);
@@ -559,11 +629,12 @@ Uint8List renderWave(
             wave *= .57;
           }
           if (lowerSteps.isNotEmpty) {
-            for (final lower in lowerSteps) {
+            for (var k = 0; k < lowerSteps.length; k++) {
+              final lower = lowerSteps[k];
               final q =
                   lower *
                   (i - start + note.offsetBeats * 60 * sampleRate / bpm);
-              var voice = math.sin(q);
+              var voice = lowerSingers[k]?.sample(q, age) ?? math.sin(q);
               if (bowed) {
                 for (var h = 2; h <= 5; h++) {
                   if (lower * h < math.pi) {
