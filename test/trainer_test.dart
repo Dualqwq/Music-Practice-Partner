@@ -187,4 +187,31 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('导入谱图'), findsOneWidget);
   });
+  for (final size in const [Size(392, 825), Size(1120, 800)]) {
+    testWidgets('关于琴搭子显示完整的作者、许可与反馈邮箱（${size.width}）', (tester) async {
+      tester.view.physicalSize = size;
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      await tester.pumpWidget(const Studio());
+      await tester.pumpAndSettle();
+      final about = size.width < 870
+          ? find.byTooltip('关于琴搭子')
+          : find.text('关于琴搭子');
+      await tester.tap(about);
+      await tester.pumpAndSettle();
+      final dialog = find.byType(AboutDialog);
+      final body = tester.widget<SelectableText>(
+        find.descendant(of: dialog, matching: find.byType(SelectableText)),
+      );
+      expect(
+        body.data,
+        '琴搭子（英文名 Music Practice Partner）是由 github 用户 Dualqwq 开发的音乐练习辅助工具，'
+        '项目以 Apache 2.0 协议开源。问题反馈请联系 dualqwq@gmail.com',
+      );
+      final labels = MaterialLocalizations.of(tester.element(dialog));
+      expect(find.text(labels.viewLicensesButtonLabel), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+  }
 }

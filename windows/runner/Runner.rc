@@ -93,7 +93,7 @@ BEGIN
             VALUE "FileDescription", "琴搭子 · Music-Practice-Partner" "\0"
             VALUE "FileVersion", VERSION_AS_STRING "\0"
             VALUE "InternalName", "Music-Practice-Partner" "\0"
-            VALUE "LegalCopyright", "Copyright (C) 2026 cn.xianyin. All rights reserved." "\0"
+            VALUE "LegalCopyright", "Copyright (C) 2026 Dualqwq. Licensed under the Apache License, Version 2.0." "\0"
             VALUE "OriginalFilename", "Music-Practice-Partner.exe" "\0"
             VALUE "ProductName", "琴搭子" "\0"
             VALUE "ProductVersion", VERSION_AS_STRING "\0"

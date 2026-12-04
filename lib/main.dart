@@ -114,9 +114,11 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
     applicationName: '琴搭子',
     applicationVersion: widget.updates?.installed.name,
     applicationIcon: const BrandMark(),
-    children: [
-      const Text(projectName),
-      Text('二胡音准训练器。标准音采用十二平均律，当前 A4 = ${PracticeSettings.instance.a4} Hz。'),
+    children: const [
+      SelectableText(
+        '琴搭子（英文名 Music Practice Partner）是由 github 用户 Dualqwq 开发的音乐练习辅助工具，'
+        '项目以 Apache 2.0 协议开源。问题反馈请联系 dualqwq@gmail.com',
+      ),
     ],
   );
   @override

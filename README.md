@@ -2,6 +2,10 @@
 
 专为二胡及器乐练习者打造的一站式练琴助手，支持 **Windows 电脑**与 **Android 手机**。集**实时调音、节拍器、歌曲扒谱分析、拍照识谱、简谱打谱与慢速跟练**于一身，核心算法全部内置在本地，**不联网、开飞行模式也能正常使用**。
 
+琴搭子由 Dualqwq 开发，项目原创代码采用 Apache License 2.0。问题反馈请联系 dualqwq@gmail.com。[许可证全文](LICENSE)
+
+随附的第三方组件、模型及词表、字体和音色采样各自遵循上游许可。[第三方署名与许可](assets/notices.txt) · [homr 模型许可](assets/engraving/homr-LICENSE.txt)
+
 ---
 
 ## 快速安装与上手

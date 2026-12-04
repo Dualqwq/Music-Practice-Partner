@@ -1,7 +1,7 @@
 name: xianyin
 description: 琴搭子 · Music-Practice-Partner
 publish_to: none
-version: 1.12.0+20
+version: 1.12.1+21
 environment:
   sdk: ^3.11.0
 dependencies:
@@ -22,6 +22,7 @@ flutter:
       fonts:
         - asset: assets/engraving/Bravura.otf
   assets:
+    - LICENSE
     - pubspec.yaml
     - assets/models/
     - assets/piano/
