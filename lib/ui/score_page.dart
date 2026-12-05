@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
@@ -48,9 +49,19 @@ class ScorePage extends StatefulWidget {
   State<ScorePage> createState() => _ScorePageState();
 }
 
+enum _ImageAction { newBook, append, review }
+
+// Queued appends share this destination, even before its first save assigns an ID.
+class _ImageDestination {
+  _ImageDestination([this.id]);
+  String? id;
+  ScoreBook? unsaved;
+}
+
 class _ImageRequest {
   _ImageRequest(
-    this.bookId,
+    this.action,
+    this.destination,
     this.session,
     this.revision,
     this.activity,
@@ -59,11 +70,14 @@ class _ImageRequest {
     this.bpm,
     this.title,
   );
-  final String? bookId;
+  final _ImageAction action;
+  final _ImageDestination destination;
+  final turn = Completer<void>();
+  List<String> names = const [];
+  int startedPages = 0;
   final int session, revision, activity, tonic, bpm;
   final bool wasPlaying;
   final String title;
-  ScoreBook? unsavedDestination;
   String? hint;
 }
 
@@ -99,10 +113,18 @@ class _ScorePageState extends State<ScorePage> with WidgetsBindingObserver {
   }
 
   int _document = 0, _activity = 0;
-  _ImageRequest? _imageRequest;
-  _ImageNotice? _imageNotice;
+  final _imageQueue = ListQueue<_ImageRequest>();
+  final _imageNotices = ListQueue<_ImageNotice>();
+  _ImageDestination _displayedDestination = _ImageDestination();
+  _ImageRequest? get _imageRequest => _imageQueue.firstOrNull;
+  _ImageRequest? get _pendingNewBook => _imageQueue
+      .where(
+        (job) => job.action == _ImageAction.newBook && job.names.isNotEmpty,
+      )
+      .firstOrNull;
   ({ScoreSheet page, ScoreDraft draft, void Function() check})? _reviewResult;
-  bool get _canRead => _imageRequest == null && (!busy || rendering);
+  bool get _canPickImages => !pickingImages && (!busy || rendering);
+  bool get _canReview => _canPickImages && _imageQueue.isEmpty;
   final sheets = <ScoreSheet>[];
   final previousCloud = <ScoreSheet, ScoreSheet>{};
   int page = 0;
@@ -162,6 +184,10 @@ class _ScorePageState extends State<ScorePage> with WidgetsBindingObserver {
     saveTimer?.cancel();
     unawaited(_backgroundSave());
     busy = false;
+    for (final job in _imageQueue) {
+      if (!job.turn.isCompleted) job.turn.complete();
+    }
+    _imageQueue.clear();
     _stop();
     editor.dispose();
     editorFocus.dispose();
@@ -388,10 +414,10 @@ class _ScorePageState extends State<ScorePage> with WidgetsBindingObserver {
 
   void _display(ScoreBook book, LibraryEntry? entry, {int firstPage = 0}) {
     final old = List.of(sheets);
-    final job = _imageRequest;
-    if (job?.unsavedDestination != null && job!.session == _document) {
-      job.unsavedDestination = _snapshot();
+    if (_displayedDestination.unsaved != null) {
+      _displayedDestination.unsaved = _snapshot();
     }
+    _displayedDestination = _ImageDestination(entry?.id);
     _document++;
     _reviewResult = null;
     update(() {
@@ -693,30 +719,41 @@ class _ScorePageState extends State<ScorePage> with WidgetsBindingObserver {
     sheets[page] = replacement;
   }
 
-  _ImageRequest _beginImages({bool append = false, String? hint}) {
+  _ImageRequest _beginImages(_ImageAction action, {String? hint}) {
+    final pending = sheets.isEmpty ? _pendingNewBook : null;
+    final destination = action == _ImageAction.append
+        ? pending?.destination ?? _displayedDestination
+        : _ImageDestination();
+    if (action == _ImageAction.append &&
+        pending == null &&
+        activeBook == null) {
+      destination.unsaved = _snapshot();
+    }
     final job = _ImageRequest(
-      activeBook?.id,
+      action,
+      destination,
       _document,
       revision,
       _activity,
       playing || rendering,
       tonic,
       bpm,
-      activeBook?.name ?? textName,
+      pending?.names.first ?? activeBook?.name ?? textName,
     )..hint = hint;
-    if (append && activeBook == null) job.unsavedDestination = _snapshot();
-    setState(() => _imageRequest = job);
+    setState(() => _imageQueue.addLast(job));
+    if (identical(job, _imageQueue.first)) job.turn.complete();
     return job;
   }
 
-  bool _sameDestination(_ImageRequest job) => job.bookId != null
-      ? activeBook?.id == job.bookId
-      : _document == job.session && activeBook == null;
+  bool _sameDestination(_ImageRequest job) => job.destination.id != null
+      ? activeBook?.id == job.destination.id
+      : identical(_displayedDestination, job.destination);
 
   bool _mayPresent(_ImageRequest job) =>
       mounted &&
       widget.visible &&
       !busy &&
+      !pickingImages &&
       !playing &&
       !job.wasPlaying &&
       _document == job.session &&
@@ -729,17 +766,20 @@ class _ScorePageState extends State<ScorePage> with WidgetsBindingObserver {
   void _notice(String message, {LibraryEntry? entry, int firstPage = 0}) {
     if (mounted) {
       setState(
-        () => _imageNotice = (
+        () => _imageNotices.addLast((
           message: message,
           entry: entry,
           firstPage: firstPage,
-        ),
+        )),
       );
     }
   }
 
-  void _endImages() {
-    if (mounted) setState(() => _imageRequest = null);
+  void _endImages(_ImageRequest job) {
+    if (!mounted) return;
+    final wasFirst = identical(_imageRequest, job);
+    setState(() => _imageQueue.remove(job));
+    if (wasFirst) _imageRequest?.turn.complete();
   }
 
   Future<void> _saveBeforeOpening() async {
@@ -751,12 +791,12 @@ class _ScorePageState extends State<ScorePage> with WidgetsBindingObserver {
   }
 
   void _showRecognized(LibraryBook loaded, int firstPage) {
-    _imageNotice = null;
     _display(loaded.book, loaded.entry, firstPage: firstPage);
     if (sheets.any((s) => s.pending > 0)) nextReview();
   }
 
   Future<void> _newBookReady(_ImageRequest job, LibraryEntry entry) async {
+    job.destination.id = entry.id;
     if (!mounted) return;
     if (entry.id == activeBook?.id) {
       _notice('「${entry.name}」已在当前谱面打开');
@@ -780,7 +820,7 @@ class _ScorePageState extends State<ScorePage> with WidgetsBindingObserver {
     _activity++;
     if (activeBook?.id == entry.id && sheets.isNotEmpty) {
       showPage(notice.firstPage.clamp(0, sheets.length - 1));
-      setState(() => _imageNotice = null);
+      setState(() => _imageNotices.remove(notice));
       return;
     }
     setState(() => busy = true);
@@ -788,8 +828,12 @@ class _ScorePageState extends State<ScorePage> with WidgetsBindingObserver {
       await _saveBeforeOpening();
       if (!mounted) return;
       final loaded = await library.open(entry.id!);
-      if (mounted) _showRecognized(loaded, notice.firstPage);
+      if (mounted) {
+        _imageNotices.remove(notice);
+        _showRecognized(loaded, notice.firstPage);
+      }
     } catch (e) {
+      _imageNotices.remove(notice);
       _notice('打开识谱结果失败 · $e');
     } finally {
       if (mounted) setState(() => busy = false);
@@ -806,14 +850,17 @@ class _ScorePageState extends State<ScorePage> with WidgetsBindingObserver {
     final barrier = _appendCommit = Completer<void>();
     try {
       final result = await library.appendImages(
-        id: job.bookId,
-        current: _sameDestination(job) ? _snapshot() : job.unsavedDestination,
+        id: job.destination.id,
+        current: _sameDestination(job) ? _snapshot() : job.destination.unsaved,
         incoming: incoming,
         title: job.title,
       );
       final saved = result.saved;
       final start = saved.book.pages.length - incoming.pages.length;
-      if (result.detached || !_sameDestination(job)) {
+      final sameDestination = _sameDestination(job);
+      job.destination.id = saved.entry.id;
+      job.destination.unsaved = null;
+      if (result.detached || !sameDestination) {
         _notice(
           result.detached
               ? '原谱已移除，识读页已另存为「${saved.entry.name}」'
@@ -829,6 +876,7 @@ class _ScorePageState extends State<ScorePage> with WidgetsBindingObserver {
       final oldScore = score;
       sheets.addAll(saved.book.pages.skip(start));
       activeBook = saved.entry;
+      _displayedDestination = job.destination;
       revision++;
       // A final save started from dispose also waits for this merge.
       if (!mounted) return;
@@ -842,11 +890,11 @@ class _ScorePageState extends State<ScorePage> with WidgetsBindingObserver {
             !unresolvedEvents.any((i) => i < oldScore.notes.length)) {
           selection = (start: 0, end: oldScore.notes.length);
         }
-        _imageNotice = (
+        _imageNotices.addLast((
           message: '已追加 ${incoming.pages.length} 页',
           entry: saved.entry,
           firstPage: first,
-        );
+        ));
       });
       if (navigate) showPage(first);
       _scheduleSave();
@@ -857,11 +905,13 @@ class _ScorePageState extends State<ScorePage> with WidgetsBindingObserver {
   }
 
   Future<void> _readPictures({bool append = false, ScoreSheet? reread}) async {
-    if (!_canRead) return;
+    if (!_canPickImages) return;
     final store = library,
         reader = widget.readImage,
         canUseCloud = widget.cloudEnabled;
-    final job = _beginImages(append: append);
+    final job = _beginImages(
+      append ? _ImageAction.append : _ImageAction.newBook,
+    );
     final picked = <ImportedFile>[];
     try {
       if (reread == null) {
@@ -873,9 +923,13 @@ class _ScorePageState extends State<ScorePage> with WidgetsBindingObserver {
         }
       }
       if (!mounted || (reread == null && picked.isEmpty)) return;
-      await withScoreImages(reread == null ? picked : [reread.file!], (
-        files,
-      ) async {
+      final sources = reread == null ? picked : [reread.file!];
+      // Pin the selected bytes immediately, even when another batch owns the reader.
+      await withScoreImages(sources, (files) async {
+        if (!mounted) return;
+        setState(() => job.names = [for (final file in files) file.name]);
+        await job.turn.future;
+        if (!mounted) return;
         final origin = append || reread != null
             ? null
             : await ScoreLibrary.imageOrigin(files);
@@ -889,9 +943,10 @@ class _ScorePageState extends State<ScorePage> with WidgetsBindingObserver {
         final pages = <ScoreSheet>[];
         for (final (index, file) in files.indexed) {
           if (!mounted) return;
-          setState(
-            () => job.hint = '正在识别 ${index + 1}/${files.length} · ${file.name}',
-          );
+          setState(() {
+            job.startedPages = index + 1;
+            job.hint = '正在识别 ${index + 1}/${files.length} · ${file.name}';
+          });
           ScoreDraft draft;
           try {
             draft = await reader(file.path);
@@ -924,7 +979,11 @@ class _ScorePageState extends State<ScorePage> with WidgetsBindingObserver {
         }
       });
     } catch (e) {
-      _notice('识读谱图失败 · ${e is FormatException ? e.message : e}');
+      await job.turn.future;
+      final name = reread?.name ?? picked.firstOrNull?.name;
+      _notice(
+        '识读谱图失败${name == null ? '' : ' · $name'} · ${e is FormatException ? e.message : e}',
+      );
     } finally {
       try {
         for (final file in picked) {
@@ -935,7 +994,7 @@ class _ScorePageState extends State<ScorePage> with WidgetsBindingObserver {
           }
         }
       } finally {
-        _endImages();
+        _endImages(job);
       }
     }
   }
@@ -968,9 +1027,10 @@ class _ScorePageState extends State<ScorePage> with WidgetsBindingObserver {
 
   Future<void> cloudPage() async {
     final current = sheet;
-    if (!_canRead || current?.file == null || !widget.cloudEnabled) return;
+    if (!_canReview || current?.file == null || !widget.cloudEnabled) return;
     final service = widget.provider;
     final job = _beginImages(
+      _ImageAction.review,
       hint: '${service.label} 正在复核 · ${current!.file!.name}',
     );
     final fallback = page > 0 ? sheets[page - 1].draft.tonic : null;
@@ -1004,7 +1064,7 @@ class _ScorePageState extends State<ScorePage> with WidgetsBindingObserver {
         _notice('复核失败 · ${e is FormatException ? e.message : e}');
       }
     } finally {
-      _endImages();
+      _endImages(job);
     }
   }
 
@@ -1200,6 +1260,10 @@ class _ScorePageState extends State<ScorePage> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) {
     final parsed = score, draft = imageDraft;
+    final waitingImages = [
+      for (final job in _imageQueue) ...job.names.skip(job.startedPages),
+    ];
+    final pendingBook = sheets.isEmpty ? _pendingNewBook : null;
     final range = selection ?? parsed?.fullRange;
     final unknown = range != null && _containsUnknown(range);
     final byBar = barWindow;
@@ -1355,6 +1419,30 @@ class _ScorePageState extends State<ScorePage> with WidgetsBindingObserver {
                       ),
                     ),
                   ),
+                if (waitingImages.isNotEmpty)
+                  ExpansionTile(
+                    key: const ValueKey('score-import-queue'),
+                    tilePadding: EdgeInsets.zero,
+                    dense: true,
+                    title: Text('等待导入 ${waitingImages.length} 张'),
+                    subtitle: Text(
+                      '下一张 · ${waitingImages.first}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    expandedCrossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Align(
+                        alignment: Alignment.centerLeft,
+                        child: Text(
+                          [
+                            for (final (index, name) in waitingImages.indexed)
+                              '${index + 1}. $name',
+                          ].join('\n'),
+                        ),
+                      ),
+                    ],
+                  ),
                 const SizedBox(height: 13),
                 SegmentedButton<ScoreDisplay>(
                   key: const ValueKey('notation-mode'),
@@ -1405,20 +1493,24 @@ class _ScorePageState extends State<ScorePage> with WidgetsBindingObserver {
                       label: const Text('导入文字'),
                     ),
                     OutlinedButton.icon(
-                      onPressed: _canRead ? () => _readPictures() : null,
+                      onPressed: _canPickImages ? () => _readPictures() : null,
                       icon: const Icon(
                         Icons.add_photo_alternate_outlined,
                         size: 18,
                       ),
                       label: const Text('导入谱图'),
                     ),
-                    if (sheets.isNotEmpty)
-                      OutlinedButton.icon(
-                        onPressed: _canRead
-                            ? () => _readPictures(append: true)
-                            : null,
-                        icon: const Icon(Icons.post_add_outlined, size: 18),
-                        label: const Text('追加谱页'),
+                    if (sheets.isNotEmpty || pendingBook != null)
+                      Tooltip(
+                        message:
+                            '追加到「${pendingBook?.names.first ?? activeBook?.name ?? textName}」',
+                        child: OutlinedButton.icon(
+                          onPressed: _canPickImages
+                              ? () => _readPictures(append: true)
+                              : null,
+                          icon: const Icon(Icons.post_add_outlined, size: 18),
+                          label: const Text('追加谱页'),
+                        ),
                       ),
                     if (sheets.isNotEmpty)
                       OutlinedButton.icon(
@@ -1450,7 +1542,7 @@ class _ScorePageState extends State<ScorePage> with WidgetsBindingObserver {
                     ),
                   ],
                 ),
-                if (_imageNotice case final notice?)
+                if (_imageNotices.firstOrNull case final notice?)
                   Wrap(
                     spacing: 8,
                     crossAxisAlignment: WrapCrossAlignment.center,
@@ -1465,6 +1557,14 @@ class _ScorePageState extends State<ScorePage> with WidgetsBindingObserver {
                                 : '打开识别结果',
                           ),
                         ),
+                      if (_imageNotices.length > 1)
+                        Text('另有 ${_imageNotices.length - 1} 条结果'),
+                      IconButton(
+                        tooltip: '关闭此提示',
+                        onPressed: () =>
+                            setState(() => _imageNotices.remove(notice)),
+                        icon: const Icon(Icons.close, size: 16),
+                      ),
                     ],
                   ),
                 if (current != null) ...[
@@ -1493,7 +1593,7 @@ class _ScorePageState extends State<ScorePage> with WidgetsBindingObserver {
                           picture != null &&
                           current.staff == null)
                         OutlinedButton.icon(
-                          onPressed: _canRead ? cloudPage : null,
+                          onPressed: _canReview ? cloudPage : null,
                           icon: const Icon(Icons.cloud_outlined, size: 17),
                           label: Text('${widget.provider.label} 复核本页'),
                         ),
@@ -1568,7 +1668,7 @@ class _ScorePageState extends State<ScorePage> with WidgetsBindingObserver {
                           ])
                             PopupMenuItem(
                               value: v,
-                              enabled: v != '从原图识读为新谱本' || _canRead,
+                              enabled: v != '从原图识读为新谱本' || _canPickImages,
                               child: Text(v),
                             ),
                         ],

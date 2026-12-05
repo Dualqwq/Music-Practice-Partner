@@ -76,9 +76,11 @@ class _Reader {
       );
   final List<Completer<void>> started;
   final List<Completer<ScoreDraft>> answers;
+  final paths = <String>[];
   int calls = 0;
   Future<ScoreDraft> read(String path) async {
     final index = calls++;
+    paths.add(path);
     expect(File(path).existsSync(), isTrue);
     started[index].complete();
     return answers[index].future;
@@ -129,7 +131,12 @@ void main() {
   });
   tearDown(() async => root.delete(recursive: true));
 
-  Future<void> mount(WidgetTester t, _Reader reader, {int count = 1}) async {
+  Future<void> mount(
+    WidgetTester t,
+    _Reader reader, {
+    int count = 1,
+    Future<List<ImportedFile>> Function()? picker,
+  }) async {
     final png = base64Decode(
       'iVBORw0KGgoAAAANSUhEUgAAAAwAAAAMCAIAAADZF8uwAAAAF0lEQVR4nGP8//8/AyHARFDFqKIBUAQAP6kDFQZDzEYAAAAASUVORK5CYII=',
     );
@@ -148,7 +155,7 @@ void main() {
             library: library,
             audio: output,
             readImage: reader.read,
-            pickImages: () async => images,
+            pickImages: picker ?? () async => images,
             pickText: () async {
               final name = textNumber++ == 0 ? '原谱' : '另一谱';
               final file = File('${root.path}/$name.txt')
@@ -179,6 +186,15 @@ void main() {
   Future<void> click(WidgetTester t, String label) async {
     await drive(t, () => invoke(t, label));
     await t.pump();
+  }
+
+  Future<Future<void> Function()> enqueue(WidgetTester t, String label) async {
+    late Future<void> finished;
+    await drive(t, () async {
+      finished = invoke(t, label);
+    });
+    await t.pump();
+    return () => finished;
   }
 
   TextEditingController controller(WidgetTester t) => t
@@ -244,7 +260,7 @@ void main() {
     await click(t, '导入文字');
     final finished = await start(t, '追加谱页', reader);
     expect(find.text('正在识别 1/2 · 新页0.png'), findsOneWidget);
-    expect(button(t, '追加谱页').onPressed, isNull);
+    expect(button(t, '追加谱页').onPressed, isNotNull);
     expect(button(t, '乐谱修改器').onPressed, isNotNull);
     await t.enterText(find.byKey(const ValueKey('score-editor')), '7 6 | 5 4');
     await t.pump();
@@ -292,6 +308,158 @@ void main() {
         isTrue,
       );
       expect(images.every((f) => !File(f.path).existsSync()), isTrue);
+    });
+    expect(t.takeException(), isNull);
+  });
+
+  testWidgets('首本仍在识别时可续页和排入另一本，各批和批内页均按先后识读', (t) async {
+    final reader = _Reader(4);
+    var batch = 0;
+    await mount(
+      t,
+      reader,
+      count: 4,
+      picker: () async => [
+        [images[0], images[1]],
+        [images[2]],
+        [images[3]],
+      ][batch++],
+    );
+    final first = await start(t, '导入谱图', reader);
+    final append = await enqueue(t, '追加谱页');
+    final second = await enqueue(t, '导入谱图');
+    expect(reader.calls, 1);
+    expect(find.text('等待导入 3 张'), findsOneWidget);
+    final queue = find.byKey(const ValueKey('score-import-queue'));
+    await t.ensureVisible(queue);
+    await t.tap(find.text('等待导入 3 张'));
+    await t.pumpAndSettle();
+    expect(find.text('1. 新页1.png\n2. 新页2.png\n3. 新页3.png'), findsOneWidget);
+    for (var i = 0; i < 4; i++) {
+      await drive(t, () async {
+        reader.answers[i].complete(ScoreDraft('${i + 1}', '读谱'));
+        if (i < 3) await reader.started[i + 1].future;
+      });
+    }
+    await drive(t, () async {
+      await Future.wait([first(), append(), second()]);
+    });
+    expect(reader.paths, images.map((f) => f.path));
+    expect(find.byKey(const ValueKey('score-import-queue')), findsNothing);
+    expect(images.every((f) => !File(f.path).existsSync()), isTrue);
+    await t.pumpWidget(const SizedBox());
+    await drive(t, () async {
+      final entries = await library.recent();
+      expect(entries.length, 2);
+      for (final (name, notes) in [
+        ('新页0', ['1', '2', '3']),
+        ('新页3', ['4']),
+      ]) {
+        final book = await library.open(
+          entries.singleWhere((e) => e.name == name).id!,
+        );
+        expect(book.book.pages.map((p) => p.text), notes);
+      }
+    });
+    expect(t.takeException(), isNull);
+  });
+
+  testWidgets('切换谱本后排队的追加仍写入原目标，桌面原图在等待中移走也可识别', (t) async {
+    final reader = _Reader(3);
+    var batch = 0;
+    await mount(
+      t,
+      reader,
+      count: 3,
+      picker: () async {
+        final f = images[batch++];
+        return [batch == 2 ? ImportedFile(f.path, f.name) : f];
+      },
+    );
+    await click(t, '导入文字');
+    final first = await start(t, '追加谱页', reader);
+    final second = await enqueue(t, '追加谱页');
+    await drive(t, () async {
+      while (find.text('下一张 · 新页1.png').evaluate().isEmpty) {
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+    });
+    File(images[1].path).renameSync('${root.path}/已移走.png');
+    await click(t, '导入文字');
+    final third = await enqueue(t, '追加谱页');
+    expect(reader.calls, 1);
+    for (var i = 0; i < 3; i++) {
+      await drive(t, () async {
+        reader.answers[i].complete(ScoreDraft('${i + 3}', '读谱'));
+        if (i < 2) await reader.started[i + 1].future;
+      });
+    }
+    await drive(t, () async {
+      await Future.wait([first(), second(), third()]);
+    });
+    expect(reader.paths[1], isNot(images[1].path));
+    expect(File(reader.paths[1]).existsSync(), isFalse);
+    await t.pumpWidget(const SizedBox());
+    await drive(t, () async {
+      final entries = await library.recent();
+      for (final (name, notes) in [
+        ('原谱', ['1 2 | 3 4', '3', '4']),
+        ('另一谱', ['5 6', '5']),
+      ]) {
+        final book = await library.open(
+          entries.singleWhere((e) => e.name == name).id!,
+        );
+        expect(book.book.pages.map((p) => p.text), notes);
+      }
+    });
+    expect(t.takeException(), isNull);
+  });
+
+  testWidgets('取消选图或中间一批源文件缺失时，后面的导入继续，失败提示可追溯', (t) async {
+    final reader = _Reader(2);
+    final picker = Zone.root.run(Completer<List<ImportedFile>>.new);
+    var batch = 0;
+    await mount(
+      t,
+      reader,
+      count: 2,
+      picker: () async => switch (batch++) {
+        0 => [images[0]],
+        1 => await picker.future,
+        2 => [ImportedFile('${root.path}/缺页.png', '缺页.png')],
+        _ => [images[1]],
+      },
+    );
+    await click(t, '导入文字');
+    final first = await start(t, '追加谱页', reader);
+    final canceled = await enqueue(t, '导入谱图');
+    expect(button(t, '导入谱图').onPressed, isNull);
+    await drive(t, () async {
+      picker.complete([]);
+      await canceled();
+    });
+    await t.pump();
+    final missing = await enqueue(t, '导入谱图');
+    final last = await enqueue(t, '追加谱页');
+    expect(reader.calls, 1);
+    await drive(t, () async {
+      reader.answers[0].complete(const ScoreDraft('3', '读谱'));
+      await reader.started[1].future;
+      reader.answers[1].complete(const ScoreDraft('4', '读谱'));
+      await Future.wait([first(), missing(), last()]);
+    });
+    await t.pump();
+    expect(find.text('另有 2 条结果'), findsOneWidget);
+    final close = find.byTooltip('关闭此提示');
+    await t.ensureVisible(close);
+    await t.tap(close);
+    await t.pump();
+    expect(find.textContaining('识读谱图失败 · 缺页.png'), findsOneWidget);
+    await t.pumpWidget(const SizedBox());
+    await drive(t, () async {
+      final entry = (await library.recent()).single;
+      final book = await library.open(entry.id!);
+      expect(book.book.pages.map((p) => p.text), ['1 2 | 3 4', '3', '4']);
     });
     expect(t.takeException(), isNull);
   });
@@ -439,14 +607,19 @@ void main() {
 
   testWidgets('页面在识读中销毁会释放临时原图并忽略迟到的结果', (t) async {
     final reader = _Reader(1);
-    await mount(t, reader);
+    var next = 0;
+    await mount(t, reader, count: 2, picker: () async => [images[next++]]);
     final done = await start(t, '导入谱图', reader);
+    final queued = await enqueue(t, '导入谱图');
     await t.pumpWidget(const SizedBox());
     await drive(t, () async {
+      await queued();
+      expect(File(images[1].path).existsSync(), isFalse);
+      expect(reader.calls, 1);
       reader.answers[0].complete(const ScoreDraft('1', '识读完成'));
       await done();
       expect(await library.recent(), isEmpty);
-      expect(File(images.single.path).existsSync(), isFalse);
+      expect(File(images[0].path).existsSync(), isFalse);
     });
     expect(t.takeException(), isNull);
   });
