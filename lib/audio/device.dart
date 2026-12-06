@@ -278,6 +278,44 @@ class AudioDevice implements MicrophoneInput, ScoreAudioOutput {
     return path;
   }
 
+  Future<String?> savePrint(File source, String name, String extension) async {
+    if (Platform.isAndroid) {
+      return channel.invokeMethod<String>('save', {
+        'path': source.path,
+        'format': extension,
+        'name': name,
+      });
+    }
+    final kind = switch (extension) {
+      'png' => 6,
+      'pdf' => 7,
+      'zip' => 8,
+      _ => throw ArgumentError.value(extension),
+    };
+    final dialog = lib
+        .lookupFunction<
+          Pointer<Utf8> Function(Int32, Pointer<Utf8>),
+          Pointer<Utf8> Function(int, Pointer<Utf8>)
+        >('xy_print_dialog');
+    final suggested = name.toNativeUtf8();
+    late final String path;
+    try {
+      final selected = dialog(kind, suggested);
+      if (selected == nullptr) return null;
+      path = selected.toDartString();
+    } finally {
+      malloc.free(suggested);
+    }
+    final dir = await File(path).parent.createTemp('.xianzhun-');
+    try {
+      final staged = await source.copy('${dir.path}/score.$extension');
+      await staged.rename(path);
+    } finally {
+      await dir.delete(recursive: true);
+    }
+    return path;
+  }
+
   Future<String?> saveBook(String contents) async {
     if (Platform.isAndroid) {
       final dir = await Directory((await scratch).path).createTemp('book-');

@@ -13,12 +13,14 @@ import '../score/sheet.dart';
 import '../score/book.dart';
 import '../score/library.dart';
 import '../score/image_import.dart';
+import '../score/print_source.dart';
 import '../settings.dart';
 import 'jianpu_score.dart';
 import 'score_range.dart';
 import 'score_review.dart';
 import 'score_library_page.dart';
 import 'score_editor.dart';
+import 'score_print_preview.dart';
 import 'style.dart';
 
 class ScorePage extends StatefulWidget {
@@ -1136,6 +1138,28 @@ class _ScorePageState extends State<ScorePage> with WidgetsBindingObserver {
     }
   }
 
+  Future<void> previewPrint() async {
+    _activity++;
+    final book = _snapshot();
+    final title = (activeBook?.name ?? textName).replaceFirst(
+      RegExp(
+        r'(?:\.xianpu\.txt|\.(?:jpg|jpeg|png|webp|bmp|txt))$',
+        caseSensitive: false,
+      ),
+      '',
+    );
+    final source = PrintSource.capture(book, title);
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (_) => ScorePrintPreview(
+          source: source,
+          currentPage: page.clamp(0, source.pages.length - 1),
+          notation: book.display ?? ScoreDisplay.numbered,
+        ),
+      ),
+    );
+  }
+
   Future<void> exportBook() async {
     if (busy || pickingImages) return;
     setState(() => busy = true);
@@ -1539,6 +1563,16 @@ class _ScorePageState extends State<ScorePage> with WidgetsBindingObserver {
                           : exportBook,
                       icon: const Icon(Icons.menu_book_outlined, size: 18),
                       label: const Text('导出整本乐谱'),
+                    ),
+                    OutlinedButton.icon(
+                      onPressed:
+                          busy ||
+                              pickingImages ||
+                              (sheets.isEmpty && editorText.trim().isEmpty)
+                          ? null
+                          : previewPrint,
+                      icon: const Icon(Icons.print_outlined, size: 18),
+                      label: const Text('导出图片 / PDF'),
                     ),
                   ],
                 ),

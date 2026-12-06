@@ -144,7 +144,7 @@ List<ScoreArc> _detectPhotoArcs(
         ? a.last.compareTo(b.last)
         : a.first.compareTo(b.first),
   );
-  return arcs;
+  return _distinctPrintedArcs(arcs);
 }
 
 void _inspectArcRow(

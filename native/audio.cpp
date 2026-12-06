@@ -177,28 +177,34 @@ static thread_local std::vector<std::string> selected_images;
 XY const char* xy_image_at(int i) {
   return i >= 0 && static_cast<size_t>(i) < selected_images.size() ? selected_images[i].c_str() : nullptr;
 }
-XY const char* xy_dialog(int kind) {
+static const char* file_dialog(int kind, const char* suggested_name) {
   static thread_local std::string selected;
   // 0 music, 1 score image, 2 UTF-8 text, 3 output WAV, 4 multiple images, 5 output score book.
   const wchar_t* filters[] = {
     L"Music (*.wav;*.mp3;*.flac)\0*.wav;*.mp3;*.flac\0\0",
     L"Score image (*.png;*.jpg;*.jpeg;*.bmp;*.webp)\0*.png;*.jpg;*.jpeg;*.bmp;*.webp\0\0",
     L"Text score (*.txt)\0*.txt\0\0", L"WAV (*.wav)\0*.wav\0\0",
-    L"Score book (*.xianpu.txt)\0*.xianpu.txt\0\0"
+    L"Score book (*.xianpu.txt)\0*.xianpu.txt\0\0",
+    L"PNG (*.png)\0*.png\0\0", L"PDF (*.pdf)\0*.pdf\0\0", L"ZIP (*.zip)\0*.zip\0\0"
   };
-  if (kind < 0 || kind > 5) return nullptr;
+  if (kind < 0 || kind > 8) return nullptr;
   selected_images.clear();
   std::array<wchar_t, 32768> name{};
   if (kind == 3) wcscpy_s(name.data(), name.size(), L"\u7434\u642d\u5b50-\u7ec3\u4e60.wav");
-  const bool save = kind == 3 || kind == 5;
+  const bool save = kind == 3 || kind >= 5;
+  if (suggested_name) {
+    const auto suggested = std::filesystem::u8path(suggested_name).filename().wstring();
+    wcsncpy_s(name.data(), name.size(), suggested.c_str(), _TRUNCATE);
+  }
   if (kind == 5) wcscpy_s(name.data(), name.size(), L"\u7434\u642d\u5b50-\u8c31\u672c.xianpu.txt");
   OPENFILENAMEW dialog{};
   dialog.lStructSize = sizeof(dialog);
   dialog.hwndOwner = GetActiveWindow();
-  dialog.lpstrFilter = filters[kind == 4 ? 1 : kind == 5 ? 4 : kind];
+  dialog.lpstrFilter = filters[kind == 4 ? 1 : kind >= 5 ? kind - 1 : kind];
   dialog.lpstrFile = name.data();
   dialog.nMaxFile = static_cast<DWORD>(name.size());
-  dialog.lpstrDefExt = kind == 3 ? L"wav" : kind == 5 ? L"txt" : nullptr;
+  const wchar_t* extensions[] = {nullptr, nullptr, nullptr, L"wav", nullptr, L"txt", L"png", L"pdf", L"zip"};
+  dialog.lpstrDefExt = extensions[kind];
   dialog.Flags = OFN_EXPLORER | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR |
                  (save ? OFN_OVERWRITEPROMPT : OFN_FILEMUSTEXIST);
   if (kind == 4) dialog.Flags |= OFN_ALLOWMULTISELECT;
@@ -212,5 +218,9 @@ XY const char* xy_dialog(int kind) {
     }
   }
   return selected.c_str();
+}
+XY const char* xy_dialog(int kind) { return file_dialog(kind, nullptr); }
+XY const char* xy_print_dialog(int kind, const char* suggested_name) {
+  return kind >= 6 && kind <= 8 ? file_dialog(kind, suggested_name) : nullptr;
 }
 #endif

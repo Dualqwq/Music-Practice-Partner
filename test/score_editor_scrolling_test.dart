@@ -1,6 +1,7 @@
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:xianyin/audio/music.dart';
 import 'package:xianyin/score/sheet.dart';
 import 'package:xianyin/ui/jianpu_score.dart';
 import 'package:xianyin/ui/score_editor.dart';
@@ -41,6 +42,44 @@ Offset firstNote(WidgetTester t) {
 }
 
 void main() {
+  for (final platform in [TargetPlatform.windows, TargetPlatform.android]) {
+    testWidgets('从弧线实际端点拖动可修改连弓线范围', (t) async {
+      final sheet = ScoreSheet.fromText('连线练习', 'D5:1/3 C5:1/3 B4:1/3 A4 |');
+      sheet.link(0, sheet, 2, ArcKind.slur);
+      await t.pumpWidget(
+        MaterialApp(
+          home: ScoreEditorPage(
+            pages: [sheet],
+            tonic: 62,
+            legacy: false,
+            onChanged: () {},
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      await t.tap(find.text('连线'));
+      await t.pumpAndSettle();
+      final row = find.byKey(const ValueKey('editor-staff-0'));
+      final line =
+          (t.widget<CustomPaint>(row).painter as JianpuLinePainter).line;
+      final box = t.renderObject<RenderBox>(row);
+      final first = line.notes.first;
+      await t.tapAt(
+        box.localToGlobal(
+          Offset(first.x, line.staffY(first.glyph.positions.first)),
+        ),
+      );
+      await t.pumpAndSettle();
+      final tip = line.engraving.curves.first.end;
+      final start = box.localToGlobal(tip);
+      await t.dragFrom(
+        start,
+        box.localToGlobal(Offset(line.notes.last.x, tip.dy)) - start,
+      );
+      await t.pumpAndSettle();
+      expect(sheet.arcs.map((a) => (a.start.event, a.end.event)), [(0, 3)]);
+    }, variant: TargetPlatformVariant.only(platform));
+  }
   for (final platform in [TargetPlatform.android, TargetPlatform.windows]) {
     testWidgets(
       '${platform.name} 双指从已选音开始上下翻谱，不改变音符',

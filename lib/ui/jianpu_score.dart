@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import '../audio/music.dart';
 import 'style.dart';
 part 'staff_score.dart';
+part 'score_curves.dart';
 
 ({String digit, String sign, int octave}) _printedPitch(
   StaffSignature key,
@@ -43,6 +44,9 @@ class JianpuGlyph {
     this.tonic = 62,
     required this.keySignature,
     this.graceStep = 18,
+    this.tupletStart,
+    this.restCount = 0,
+    this.companion,
     this.staff,
     this.positions = const [],
     this.accidentals = const [],
@@ -57,10 +61,22 @@ class JianpuGlyph {
   final int tonic;
   final StaffSignature keySignature;
   final double graceStep;
+  final int? tupletStart;
+  final int restCount;
+  final JianpuGlyph? companion;
   final StaffSignature? staff;
   final List<int> positions;
   final List<int?> accidentals;
   final List<({String digit, String sign, int octave})> upperVoices;
+  int get beamGroup {
+    final meter = keySignature;
+    final pulse =
+        4 /
+        meter.denominator *
+        (meter.numerator > 3 && meter.numerator % 3 == 0 ? 3 : 1);
+    return ((beat + 1e-8) / pulse).floor();
+  }
+
   double get roof {
     var height = 6.0 * math.max(0, octave) + (ornament?.kind != null ? 16 : 0);
     if (ornament case final o?) {
@@ -85,13 +101,22 @@ class JianpuGlyph {
       '后倚音 ${ornament!.after.map((p) => p.spelling).join(' ')}',
   ].join('，');
 
-  double get leading => staff != null
-      ? 15.0 + 7 * accidentals.whereType<int>().length
+  double get _leading => staff != null
+      ? 15.0 +
+            7 * accidentals.whereType<int>().length +
+            graceStep * (ornament?.before.length ?? 0)
       : (sign.isEmpty ? 18 : 23) + graceStep * (ornament?.before.length ?? 0);
-  double get width => staff != null
-      ? leading + 16 + (barAfter ? 10 : 0) + (mark.beats >= 2 ? 8 : 0)
-      : leading +
-            13 +
+  double get leading =>
+      restCount > 1 ? 43 : math.max(_leading, companion?._leading ?? 0);
+  double get width => restCount > 1
+      ? 94
+      : leading + math.max(_trailing, companion?._trailing ?? 0);
+  double get _trailing => staff != null
+      ? 16 +
+            graceStep * (ornament?.after.length ?? 0) +
+            (barAfter ? 10 : 0) +
+            (mark.beats >= 2 ? 8 : 0)
+      : 13 +
             8 * math.sqrt(math.min(1, mark.beats)) +
             dots * 6 +
             holds * 24 +
@@ -110,6 +135,9 @@ class JianpuGlyph {
     double availableWidth = double.infinity,
     StaffSignature? staff,
     Map<int, int>? barAccidentals,
+    int? tupletStart,
+    int restCount = 0,
+    JianpuGlyph? companion,
   }) {
     var digit = mark.spelling.startsWith('?') ? '?' : '0',
         sign = '',
@@ -143,6 +171,15 @@ class JianpuGlyph {
           standard = true;
           break;
         }
+      }
+    }
+    if (!standard && tupletStart != null && staff == null) {
+      final d = _staffDuration(mark.beats);
+      if (d.triplet) {
+        standard = true;
+        beams = d.flags;
+        dots = d.dots;
+        holds = math.max(0, d.base.toInt() - 1);
       }
     }
     if (!standard) {
@@ -186,6 +223,9 @@ class JianpuGlyph {
       tonic: tonic,
       keySignature: key,
       graceStep: graceStep,
+      tupletStart: tupletStart,
+      restCount: restCount,
+      companion: companion,
       staff: staff,
       upperVoices: [
         if (!mark.isHold && staff == null)
@@ -228,10 +268,21 @@ class PlacedGlyph {
 }
 
 class JianpuLine {
-  const JianpuLine(this.notes, this.y, this.height, [this.arcs = const []]);
+  JianpuLine(
+    this.notes,
+    this.y,
+    this.height, [
+    this.arcs = const [],
+    this.lower,
+    this.curveSides = const {},
+  ]);
+  final JianpuLine? lower;
+  final Map<ScoreArc, bool> curveSides;
+  double get systemHeight => height + (lower == null ? 0 : lower!.height + 2);
   final List<({ScoreArc arc, int lane})> arcs;
   final List<PlacedGlyph> notes;
   final double y, height;
+  late final engraving = LineEngraving(this);
   double staffY(int position) => y + _staffY(position);
 
   Rect staffNoteTarget(PlacedGlyph note) {
@@ -240,16 +291,36 @@ class JianpuLine {
     if (positions.isNotEmpty) {
       top = staffY(positions.last);
       bottom = staffY(positions.first);
-      if (_staffDuration(glyph.mark.beats).base < 4) {
-        if ((positions.first + positions.last) / 2 < 4) {
-          top -= _staffStem;
-        } else {
-          bottom += _staffStem;
-        }
+      if (engraving.stems[note] case final stem?) {
+        top = math.min(top, stem.tip.dy);
+        bottom = math.max(bottom, stem.tip.dy);
       }
     }
     return Rect.fromLTRB(note.x - 14, top - 7, note.x + 14, bottom + 7);
   }
+}
+
+JianpuLine _fitLine(JianpuLine row) {
+  final marks = row.engraving;
+  final above = math.max(0.0, 5 - marks.top);
+  final below = math.max(0.0, marks.bottom + 5 - row.height);
+  if (above + below < .001) return row;
+  final height = row.height + above + below;
+  return JianpuLine(
+    [
+      for (final p in row.notes)
+        PlacedGlyph(
+          p.glyph,
+          p.x,
+          Rect.fromLTWH(p.bounds.left, 0, p.bounds.width, height),
+        ),
+    ],
+    row.y + above,
+    height,
+    row.arcs,
+    row.lower,
+    row.curveSides,
+  );
 }
 
 class JianpuLayout {
@@ -262,18 +333,40 @@ class JianpuLayout {
     double width, {
     bool staffMode = false,
     bool spreadStaff = false,
+    bool reflow = false,
+    Map<int, int> multiRests = const {},
+    Score? lowerVoice,
   }) {
     const inset = 10.0;
+    double spacing(JianpuGlyph g) =>
+        reflow &&
+            g.ornament == null &&
+            g.companion?.ornament == null &&
+            g.durationLabel.isEmpty &&
+            g.holds == 0 &&
+            g.accidentals.whereType<int>().length <= 1
+        ? (staffMode ? .82 : .88)
+        : 1;
     final fallback = StaffSignature.forTonic(score.tonic);
     var signature = score.notes.firstOrNull?.staff ?? fallback;
     double headerWidth() => staffMode ? 43.0 + 7 * signature.fifths.abs() : 0.0;
     var room = math.max(1.0, width - inset * 2 - headerWidth());
     final barAccidentals = <int, int>{};
+    final lowerAccidentals = <int, int>{};
+    bool hasLower(int event) => lowerVoice?.notes[event].notation != null;
     final lines = <JianpuLine>[], marks = score.marks;
+    final tuplets = _tupletMembership(marks);
+    final lowerTuplets = lowerVoice == null
+        ? const <int, int>{}
+        : _tupletMembership(lowerVoice.marks);
+    final hiddenRests = {
+      for (final run in multiRests.entries)
+        for (var i = 1; i < run.value; i++) run.key + i,
+    };
     final endsInBar = RegExp(r'[|｜]\s*$').hasMatch(source);
     var beat = 0.0, used = 0.0;
     var row = <JianpuGlyph>[];
-    void finish() {
+    void finish({bool justify = false}) {
       if (row.isEmpty) return;
       final top = row.fold(0.0, (n, g) => math.max(n, g.roof));
       final bottom = row.fold(
@@ -307,30 +400,65 @@ class JianpuLayout {
         lanes = math.max(lanes, lane + 1);
         spans.add((arc: a, lane: lane));
       }
-      final extent = staffMode ? _staffExtent(row, lanes) : null;
-      final y =
-              extent?.top ?? 25.0 + top + (spans.isEmpty ? 0 : 14 + 7 * lanes),
+      final extent = staffMode ? _staffExtent(row, compact: reflow) : null;
+      final y = extent?.top ?? 24.0 + top,
           height = extent == null ? y + 25 + bottom : y + extent.bottom;
       final gap = row.length <= 1
           ? 0.0
           : ((room - used) / (row.length - 1)).clamp(
               0.0,
-              spreadStaff && row.length >= 5 ? 36.0 : 9.0,
+              reflow && justify
+                  ? double.infinity
+                  : spreadStaff && row.length >= 5
+                  ? 36.0
+                  : 9.0,
             );
       var left = inset + headerWidth();
       final placed = <PlacedGlyph>[];
       for (final glyph in row) {
-        final advance = math.min(glyph.width, room);
+        final advance = math.min(glyph.width * spacing(glyph), room);
         placed.add(
           PlacedGlyph(
             glyph,
-            left + glyph.leading,
+            left + glyph.leading * spacing(glyph),
             Rect.fromLTWH(left, 0, advance, height),
           ),
         );
         left += advance + gap;
       }
-      lines.add(JianpuLine(placed, y, height, spans));
+      JianpuLine? lower;
+      if (row.first.companion != null) {
+        final glyphs = [for (final g in row) g.companion!];
+        final extent = staffMode ? _staffExtent(glyphs, compact: reflow) : null;
+        final ly =
+            extent?.top ?? 25 + glyphs.fold(0.0, (h, g) => math.max(h, g.roof));
+        final lh =
+            ly +
+            (extent?.bottom ??
+                25 +
+                    glyphs.fold(
+                      0.0,
+                      (h, g) => math.max(
+                        h,
+                        4.0 * g.beams + 6 * math.max(0, -g.octave),
+                      ),
+                    ));
+        lower = _fitLine(
+          JianpuLine(
+            [
+              for (final p in placed)
+                PlacedGlyph(
+                  p.glyph.companion!,
+                  p.x,
+                  Rect.fromLTWH(p.bounds.left, 0, p.bounds.width, lh),
+                ),
+            ],
+            ly,
+            lh,
+          ),
+        );
+      }
+      lines.add(_fitLine(JianpuLine(placed, y, height, spans, lower)));
       row = [];
       used = 0;
     }
@@ -339,17 +467,26 @@ class JianpuLayout {
     // newline, and split an oversized measure only between individual symbols.
     for (var i = 0; i < marks.length;) {
       final first = marks[i];
-      if (first.lineBreak) finish();
+      if (hiddenRests.contains(first.event)) {
+        i++;
+        continue;
+      }
+      if (i > 0 && hasLower(first.event) != hasLower(marks[i - 1].event)) {
+        finish();
+      }
+      if (first.lineBreak && !reflow) finish();
       final sig = score.notes[first.event].staff ?? fallback;
       if (sig != signature) {
         finish();
         signature = sig;
         room = math.max(1.0, width - inset * 2 - headerWidth());
         barAccidentals.clear();
+        lowerAccidentals.clear();
       }
       if (i == 0 || marks[i - 1].measure != first.measure) {
         beat = 0;
         barAccidentals.clear();
+        lowerAccidentals.clear();
       }
       final group = <JianpuGlyph>[];
       do {
@@ -367,34 +504,94 @@ class JianpuLayout {
             availableWidth: room,
             staff: staffMode ? signature : null,
             barAccidentals: barAccidentals,
+            tupletStart: tuplets[i],
+            restCount: multiRests[mark.event] ?? 0,
+            companion: hasLower(mark.event)
+                ? JianpuGlyph.from(
+                    lowerVoice!,
+                    lowerVoice.marks[i],
+                    source,
+                    beat,
+                    bar,
+                    availableWidth: room,
+                    staff: staffMode
+                        ? lowerVoice.notes[mark.event].staff
+                        : null,
+                    barAccidentals: lowerAccidentals,
+                    tupletStart: lowerTuplets[i],
+                  )
+                : null,
           ),
         );
         beat += mark.beats;
         i++;
       } while (i < marks.length &&
           marks[i].measure == first.measure &&
-          !marks[i].lineBreak &&
+          hasLower(marks[i].event) == hasLower(first.event) &&
+          (reflow || !marks[i].lineBreak) &&
           (score.notes[marks[i].event].staff ?? fallback) == signature);
-      final total = group.fold(0.0, (v, g) => v + g.width);
-      if (row.isNotEmpty && used + total > room) finish();
+      final total = group.fold(0.0, (v, g) => v + g.width * spacing(g));
+      if (row.isNotEmpty && used + total > room) finish(justify: true);
       for (var first = 0; first < group.length;) {
-        var end = first + 1, beatWidth = group[first].width;
-        final beatNumber = (group[first].beat + 1e-8).floor();
+        var end = first + 1,
+            beatWidth = group[first].width * spacing(group[first]);
+        final beatNumber = group[first].beamGroup;
         while (end < group.length &&
-            (group[end].beat + 1e-8).floor() == beatNumber) {
-          beatWidth += group[end++].width;
+            (group[first].tupletStart == null
+                ? group[end].tupletStart == null &&
+                      group[end].beamGroup == beatNumber
+                : group[end].tupletStart == group[first].tupletStart)) {
+          final next = group[end++];
+          beatWidth += next.width * spacing(next);
         }
-        if (row.isNotEmpty && used + beatWidth > room) finish();
+        if (row.isNotEmpty && used + beatWidth > room) finish(justify: true);
         for (var j = first; j < end; j++) {
           final glyph = group[j];
-          if (row.isNotEmpty && used + glyph.width > room) finish();
+          final advance = glyph.width * spacing(glyph);
+          if (row.isNotEmpty && used + advance > room) {
+            finish(justify: true);
+          }
           row.add(glyph);
-          used += glyph.width;
+          used += advance;
         }
         first = end;
       }
     }
     finish();
+    if (staffMode && score.arcs.isNotEmpty && lines.length > 1) {
+      // A system break divides a printed stroke, never its musical direction.
+      final votes = <ScoreArc, int>{}, sides = <ScoreArc, bool>{};
+      for (final line in lines) {
+        for (final c in line.engraving.curves.where(
+          (c) => c.openStart || c.openEnd,
+        )) {
+          sides.putIfAbsent(c.arc, () => c.lift < 0);
+          for (final s in line.engraving.stems.values) {
+            final n = s.note.glyph.mark.event;
+            if (n >= c.arc.first && n <= c.arc.last) {
+              votes.update(
+                c.arc,
+                (v) => v + (s.up ? -1 : 1),
+                ifAbsent: () => s.up ? -1 : 1,
+              );
+            }
+          }
+        }
+      }
+      for (final entry in votes.entries.where((e) => e.value != 0)) {
+        sides[entry.key] = entry.value > 0;
+      }
+      for (var i = 0; i < lines.length; i++) {
+        final l = lines[i];
+        if (l.engraving.curves.any(
+          (c) => sides.containsKey(c.arc) && sides[c.arc] != (c.lift < 0),
+        )) {
+          lines[i] = _fitLine(
+            JianpuLine(l.notes, l.y, l.height, l.arcs, l.lower, sides),
+          );
+        }
+      }
+    }
     return JianpuLayout(lines);
   }
 }
@@ -406,12 +603,14 @@ class JianpuLinePainter extends CustomPainter {
     this.range,
     this.onSelect, {
     this.pendingEvents = const {},
+    this.showMeter = true,
   });
   final JianpuLine line;
   final TextSelection caret;
   final NoteRange? range;
   final ValueChanged<ScoreMark>? onSelect;
   final Set<int> pendingEvents;
+  final bool showMeter;
 
   static double beamY(double center, int level) => center + 13 + 4 * level;
   static double upperY(double center, int index) => center - 17 - index * 6;
@@ -441,18 +640,25 @@ class JianpuLinePainter extends CustomPainter {
         text: TextSpan(
           text: s,
           style: TextStyle(
-            fontFamily: 'Roboto',
-            fontFamilyFallback: const ['Segoe UI', 'Arial', 'sans-serif'],
+            fontFamily: 'Edwin',
+            fontFamilyFallback: const ['ScoreSong', 'Bravura'],
             fontSize: size,
             height: 1,
-            fontWeight: FontWeight.w500,
+            fontWeight: FontWeight.w400,
             color: pen.color,
             fontFeatures: const [FontFeature.tabularFigures()],
           ),
         ),
         textDirection: TextDirection.ltr,
       )..layout();
-      text.paint(canvas, Offset(x - text.width / 2, middle - text.height / 2));
+      // Edwin's lining figures have an ink height of 0.704 em above the baseline.
+      final digits = s.length == 1 && '0123456789'.contains(s);
+      final top = digits
+          ? middle +
+                size * .352 -
+                text.computeDistanceToActualBaseline(TextBaseline.alphabetic)
+          : middle - text.height / 2;
+      text.paint(canvas, Offset(x - text.width / 2, top));
       text.dispose();
     }
 
@@ -485,51 +691,10 @@ class JianpuLinePainter extends CustomPainter {
       }
     }
     if (line.notes.first.glyph.staff != null) {
-      _paintStaff(canvas, size, line, _selected);
+      _paintStaff(canvas, size, line, _selected, showMeter);
       return;
     }
-    for (final entry in line.arcs) {
-      final a = entry.arc, row = line.notes;
-      final start = row
-          .where((p) => p.glyph.mark.event == a.first && !p.glyph.mark.isHold)
-          .firstOrNull;
-      final end = row
-          .where((p) => p.glyph.mark.event == a.last && !p.glyph.mark.isHold)
-          .firstOrNull;
-      final x0 = start?.x ?? row.first.bounds.left;
-      final x1 = end?.x ?? row.last.bounds.right;
-      if (x1 - x0 < 4) continue;
-      final topNotes = row.where((p) => p.x >= x0 && p.x <= x1);
-      final roof = topNotes.fold(0.0, (h, p) => math.max(h, p.glyph.roof));
-      final base = y - 18 - roof - 7 * entry.lane,
-          rise = math.min(14.0, (x1 - x0) * .21),
-          top = base - rise;
-      final path = Path()..moveTo(x0, start == null ? top : base);
-      if (a.kind == ArcKind.tie) {
-        final tip = math.min(10.0, (x1 - x0) / 4);
-        path
-          ..quadraticBezierTo(x0 + 2, top, x0 + tip, top)
-          ..lineTo(x1 - tip, top)
-          ..quadraticBezierTo(x1 - 2, top, x1, end == null ? top : base);
-      } else {
-        path.cubicTo(
-          x0 + (x1 - x0) * .23,
-          top - 2,
-          x1 - (x1 - x0) * .23,
-          top - 2,
-          x1,
-          end == null ? top : base,
-        );
-      }
-      canvas.drawPath(
-        path,
-        Paint()
-          ..color = ink
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = 1.5
-          ..strokeCap = StrokeCap.round,
-      );
-    }
+    line.engraving.paint(canvas);
     for (var i = 0; i < line.notes.length; i++) {
       final p = line.notes[i], g = p.glyph, x = p.x;
       pen.color = _selected(g.mark) ? sea : ink;
@@ -571,42 +736,24 @@ class JianpuLinePainter extends CustomPainter {
               ornament.after.length * g.graceStep,
         );
         final cy = y - 22 - math.max(0, g.octave) * 6;
-        switch (ornament.kind) {
-          case OrnamentKind.trill:
-            letter('tr', x, cy, 15);
-          case OrnamentKind.mordent || OrnamentKind.lowerMordent:
-            final zig = Path()
-              ..moveTo(x - 9, cy + 2)
-              ..lineTo(x - 5, cy - 3)
-              ..lineTo(x - 1, cy + 3)
-              ..lineTo(x + 3, cy - 3)
-              ..lineTo(x + 7, cy + 2);
-            canvas.drawPath(
-              zig,
-              Paint()
-                ..color = pen.color
-                ..style = PaintingStyle.stroke
-                ..strokeWidth = 1.6,
-            );
-            if (ornament.kind == OrnamentKind.lowerMordent) {
-              stroke(x, cy - 6, x, cy + 6, 1.2);
-            }
-          case OrnamentKind.turn:
-            final turn = Path()
-              ..moveTo(x - 5, cy - 1)
-              ..cubicTo(x - 12, cy - 8, x - 13, cy + 7, x - 5, cy + 3)
-              ..cubicTo(x - 1, cy + 1, x + 1, cy - 3, x + 5, cy - 3)
-              ..cubicTo(x + 13, cy - 4, x + 11, cy + 8, x + 5, cy + 1);
-            canvas.drawPath(
-              turn,
-              Paint()
-                ..color = pen.color
-                ..style = PaintingStyle.stroke
-                ..strokeWidth = 1.6,
-            );
-          case null:
-            break;
+        if (ornament.kind case final kind?) {
+          _musicSymbol(
+            canvas,
+            _ornamentSymbol(kind),
+            x,
+            cy,
+            pen.color,
+            size: 23,
+            center: true,
+          );
         }
+      }
+      if (g.restCount > 1) {
+        _paintCountedRest(canvas, p, y, pen.color, staff: false);
+        if (g.barAfter) {
+          stroke(p.bounds.right - 5, y - 13, p.bounds.right - 5, y + 13, 1.1);
+        }
+        continue;
       }
       if (g.digit == '–') {
         stroke(x - 6, y, x + 6, y, 1.8);
@@ -623,52 +770,32 @@ class JianpuLinePainter extends CustomPainter {
         }
         above -= 6.0 * math.max(0, voice.octave);
       }
-      // Small drawn accidentals keep their geometry on both platform fonts.
-      final sx = x - 12, sy = y - 5;
-      if (g.sign == '♯') {
-        stroke(sx - 2, sy - 6, sx - 2, sy + 7, 1.1);
-        stroke(sx + 2, sy - 7, sx + 2, sy + 6, 1.1);
-        for (final dy in [-2.0, 3.0]) {
-          stroke(sx - 4, sy + dy + 1, sx + 4, sy + dy - 1, 1.7);
-        }
-      } else if (g.sign == '♭') {
-        stroke(sx - 2, sy - 9, sx - 2, sy + 5, 1.4);
-        final path = Path()
-          ..moveTo(sx - 2, sy)
-          ..cubicTo(sx + 5, sy - 5, sx + 5, sy + 1, sx - 2, sy + 5);
-        canvas.drawPath(
-          path,
-          Paint()
-            ..style = PaintingStyle.stroke
-            ..strokeWidth = 1.45
-            ..color = pen.color,
-        );
-      } else if (g.sign.length > 1) {
+      if (g.sign.isNotEmpty) {
+        final sign = g.sign.startsWith('♭')
+            ? -g.sign.length
+            : g.sign.startsWith('♯')
+            ? g.sign.length
+            : 0;
         _musicSymbol(
           canvas,
-          g.sign.startsWith('♯') ? 0xe263 : 0xe264,
-          sx - 1,
-          sy,
+          _accidentalSymbol(sign.clamp(-2, 2)),
+          x - 12,
+          y - 4,
           pen.color,
-          size: 25,
+          size: 23,
           center: true,
         );
-        if (g.sign.length > 2) {
+        if (sign.abs() > 2) {
           _musicSymbol(
             canvas,
-            g.sign.startsWith('♯') ? 0xe262 : 0xe260,
-            sx - 9,
-            sy,
+            _accidentalSymbol(sign.sign),
+            x - 19,
+            y - 4,
             pen.color,
-            size: 22,
+            size: 21,
             center: true,
           );
         }
-      } else if (g.sign == '♮') {
-        stroke(sx - 2, sy - 7, sx - 2, sy + 4, 1.3);
-        stroke(sx + 2, sy - 4, sx + 2, sy + 7, 1.3);
-        stroke(sx - 2, sy - 2, sx + 2, sy - 4, 1.5);
-        stroke(sx - 2, sy + 4, sx + 2, sy + 2, 1.5);
       }
       for (var k = 0; k < g.octave; k++) {
         dot(x, upperY(y, k));
@@ -697,13 +824,12 @@ class JianpuLinePainter extends CustomPainter {
       }
       for (var level = 0; level < g.beams; level++) {
         final next = i + 1 < line.notes.length ? line.notes[i + 1] : null;
-        // The editor's BPM counts quarter notes. Group shorter notes within
-        // that beat and break at every printed bar or system boundary.
+        // Beam within the written pulse, including dotted compound-meter beats.
         final join =
             next != null &&
             next.glyph.beams > level &&
             !g.barAfter &&
-            (g.beat + 1e-8).floor() == (next.glyph.beat + 1e-8).floor();
+            g.beamGroup == next.glyph.beamGroup;
         stroke(
           x - 7,
           beamY(y, level),
@@ -738,6 +864,7 @@ class JianpuLinePainter extends CustomPainter {
   @override
   bool shouldRepaint(JianpuLinePainter oldDelegate) =>
       oldDelegate.line != line ||
+      oldDelegate.showMeter != showMeter ||
       oldDelegate.caret != caret ||
       oldDelegate.range != range ||
       oldDelegate.pendingEvents != pendingEvents;
@@ -780,14 +907,22 @@ class JianpuNoteSymbol extends StatelessWidget {
           : null,
     );
     if (staffMode) {
-      final ext = _staffExtent([glyph], 0);
+      final ext = _staffExtent([glyph]);
       final h = ext.top + ext.bottom,
           header = 30 + 7.0 * glyph.staff!.fifths.abs(),
           w = header + glyph.width + 5;
-      return JianpuLine(
-        [PlacedGlyph(glyph, header + glyph.leading, Rect.fromLTWH(0, 0, w, h))],
-        ext.top,
-        h,
+      return _fitLine(
+        JianpuLine(
+          [
+            PlacedGlyph(
+              glyph,
+              header + glyph.leading,
+              Rect.fromLTWH(0, 0, w, h),
+            ),
+          ],
+          ext.top,
+          h,
+        ),
       );
     }
     final top = 20.0 + glyph.roof;

@@ -1,5 +1,12 @@
 琴搭子 · 开源组件与模型
-五线谱字形使用 Steinberg Bravura（SIL Open Font License 1.1）。完整许可随附于 assets/engraving/OFL.txt。
+谱面字体依 SIL Open Font License 1.1 分发，字体原始版权声明与完整许可随应用附在 assets/engraving/。
+Leland 0.80 · © 2025 MuseScore BVBA · 乐谱符号，许可文件 Leland-OFL.txt。
+https://github.com/MuseScoreFonts/Leland
+Edwin 0.54 · © 2021 MuseScore BVBA · 简谱数字与西文谱注，许可文件 Edwin-OFL.txt。
+https://github.com/MuseScoreFonts/Edwin
+思源宋体 CN 2.003 · © 2017–2022 Adobe · 中文谱名与谱注，许可文件 SourceHanSerif-OFL.txt。
+https://github.com/adobe-fonts/source-han-serif
+Bravura · Steinberg · 补充乐谱符号，许可文件 OFL.txt。
 https://github.com/steinbergmedia/bravura
 离线五线谱识别使用 homr checkpoint 509（2293bba14bfea47d9d28411339362af15fce4c31）的原始 ONNX 编码器与解码器、配套词表。权重采用 GNU AGPL v3。发布包附有 homr-LICENSE.txt 和上游关于训练数据的说明。
 https://github.com/liebharc/homr/releases/tag/onnx_checkpoints

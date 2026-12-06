@@ -1,7 +1,7 @@
 name: xianyin
 description: 琴搭子 · Music-Practice-Partner
 publish_to: none
-version: 1.12.2+22
+version: 1.13.0+23
 environment:
   sdk: ^3.11.0
 dependencies:
@@ -11,13 +11,28 @@ dependencies:
     sdk: flutter
   ffi: ^2.2.0
   crypto: ^3.0.7
+  pdf: ^3.12.0
+  archive: ^4.0.9
 dev_dependencies:
   flutter_test:
     sdk: flutter
   flutter_lints: ^6.0.0
+  image: 4.5.4
 flutter:
   uses-material-design: true
   fonts:
+    - family: Leland
+      fonts:
+        - asset: assets/engraving/Leland.otf
+    - family: Edwin
+      fonts:
+        - asset: assets/engraving/Edwin-Roman.otf
+        - asset: assets/engraving/Edwin-Italic.otf
+          style: italic
+    - family: ScoreSong
+      fonts:
+        - asset: assets/engraving/SourceHanSerifCN-Medium.otf
+          weight: 500
     - family: Bravura
       fonts:
         - asset: assets/engraving/Bravura.otf
@@ -30,5 +45,8 @@ flutter:
     - assets/practice.wav
     - assets/notices.txt
     - assets/engraving/OFL.txt
+    - assets/engraving/Leland-OFL.txt
+    - assets/engraving/Edwin-OFL.txt
+    - assets/engraving/SourceHanSerif-OFL.txt
     - assets/engraving/homr-LICENSE.txt
     - assets/engraving/homr-LICENSE_FAQ.md.txt

@@ -84,15 +84,21 @@ class MainActivity : FlutterActivity() {
                         val save = call.method == "save"
                         val multi = call.method == "pickImages"
                         val book = save && call.argument<Boolean>("scoreBook") == true
+                        val exportType = if (save) when (call.argument<String>("format")) {
+                            "png" -> "image/png"
+                            "pdf" -> "application/pdf"
+                            "zip" -> "application/zip"
+                            else -> null
+                        } else null
                         saveSource = if (save) call.argument<String>("path") else null
                         val intent = Intent(if (save) Intent.ACTION_CREATE_DOCUMENT else Intent.ACTION_OPEN_DOCUMENT)
                         intent.addCategory(Intent.CATEGORY_OPENABLE)
-                        intent.type = if (multi) "image/*" else if (book) "text/plain" else if (save) "audio/wav" else when (call.argument<Int>("kind")) {
+                        intent.type = if (exportType != null) exportType else if (multi) "image/*" else if (book) "text/plain" else if (save) "audio/wav" else when (call.argument<Int>("kind")) {
                             0 -> "audio/*"
                             1 -> "image/*"
                             else -> "text/*"
                         }
-                        if (save) intent.putExtra(Intent.EXTRA_TITLE, if (book) "琴搭子-谱本.xianpu.txt" else "琴搭子-练习.wav")
+                        if (save) intent.putExtra(Intent.EXTRA_TITLE, if (exportType != null) call.argument<String>("name") else if (book) "琴搭子-谱本.xianpu.txt" else "琴搭子-练习.wav")
                         if (multi) intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
                         pending = result
                         try { startActivityForResult(intent, if (save) 43 else if (multi) 44 else 42) }

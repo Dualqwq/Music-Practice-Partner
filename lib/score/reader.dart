@@ -10,6 +10,7 @@ import 'package:flutter/services.dart';
 import '../audio/music.dart';
 import '../audio/device.dart' show AudioDevice;
 part 'staff_reader.dart';
+part 'staff_curves.dart';
 part 'photograph.dart';
 part 'verified_photo.dart';
 part 'photo_marks.dart';
@@ -65,9 +66,45 @@ class ScoreDraft {
     tonic,
     alternatives,
     pixelChecked,
-    links,
+    _distinctPrintedArcs(links),
     runs,
     staff,
+  );
+}
+
+/// Apply to machine readings only. A user's explicitly written or edited
+/// phrases remain part of the score exactly as entered.
+List<ScoreArc> _distinctPrintedArcs(
+  Iterable<ScoreArc> input, {
+  Map<(int, int), double> evidence = const {},
+}) {
+  final candidates = input
+      .where((a) => a.first >= 0 && a.last > a.first)
+      .toList();
+  double weight(ScoreArc a) =>
+      (evidence[(a.first, a.last)] ?? 0) + (a.kind == ArcKind.tie ? .01 : 0);
+  candidates.sort((a, b) {
+    final priority = weight(b).compareTo(weight(a));
+    if (priority != 0) return priority;
+    final length = (a.last - a.first).compareTo(b.last - b.first);
+    return length != 0 ? length : a.first.compareTo(b.first);
+  });
+  final starts = <int>{}, ends = <int>{}, seen = <(int, int)>{};
+  final accepted = <ScoreArc>[];
+  for (final a in candidates) {
+    if (ends.contains(a.first) ||
+        starts.contains(a.last) ||
+        !seen.add((a.first, a.last))) {
+      continue;
+    }
+    accepted.add(a);
+    starts.add(a.first);
+    ends.add(a.last);
+  }
+  return accepted..sort(
+    (a, b) => a.first == b.first
+        ? a.last.compareTo(b.last)
+        : a.first.compareTo(b.first),
   );
 }
 

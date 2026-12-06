@@ -170,7 +170,9 @@ Future<ScoreDraft> readCloudScore(
           'For visibly linked upper and lower parts, align their beats. Use [lower&upper] '
           'at each change, 0 for a resting part and = before a continuing pitch. '
           'Keep part identity through a crossing. Successive solo lines remain in reading order. '
-          'Use only evidence visible in the image.',
+          'Trace each phrase curve to both printed endpoints. Two different curves must '
+          'not end and start on the same note. Distinguish a tuplet bracket or the numeral '
+          '3 from a slur. Use only evidence visible in the image.',
         ),
         const CloudPart.text(
           '''

@@ -58,6 +58,7 @@ class _StaffEvent {
   String slur, ornament;
   List<String> graces;
   bool suspect;
+  double startSupport = 0, stopSupport = 0;
   String get pitchKey => names.join('+');
   String get spelling {
     var s = names.contains('?')
@@ -227,17 +228,27 @@ List<_StaffEvent> _voteStaffBar(List<List<_StaffEvent>> choices, double meter) {
         .reduce((a, b) => a.confidence >= b.confidence ? a : b)
         .copy();
     final graceVotes = <String, double>{};
+    double start = 0, stop = 0, total = 0;
     for (final c in cohort) {
       final candidate = c[i];
+      final weight = 1 + candidate.confidence;
+      total += weight;
+      if (candidate.slur.contains('slurStart')) start += weight;
+      if (candidate.slur.contains('slurStop')) stop += weight;
       if (candidate.pitchKey != winner) continue;
       final group = candidate.graces.join(' ');
-      final weight = 1 + candidate.confidence;
       graceVotes.update(group, (v) => v + weight, ifAbsent: () => weight);
     }
     final grace = graceVotes.entries
         .reduce((a, b) => a.value >= b.value ? a : b)
         .key;
     reading.graces = grace.isEmpty ? const [] : grace.split(' ');
+    reading.startSupport = start / total;
+    reading.stopSupport = stop / total;
+    reading.slur = [
+      if (reading.startSupport >= .5) 'slurStart',
+      if (reading.stopSupport >= .5) 'slurStop',
+    ].join('_');
     reading.suspect =
         reading.names.contains('?') ||
         (votes.length > 1 && votes[winner]! < cohort.length * 1.16);
@@ -320,8 +331,12 @@ ScoreDraft? decodeStaffReads(
       rests = <RestRun>[],
       lines = <String>[];
   final staffRows = <_PrintedRow>[];
+  final observed = <_StaffEvent>[], evidence = <(int, int), double>{};
+  final verified = <ScoreArc>[];
   int? openSlur;
   for (final row in rows) {
+    final rowStart = boxes.length;
+    final triplets = <(int, int)>[];
     final slices = (row['bars'] as List),
         mids = (row['mid'] as List).cast<num>();
     final rowClefs = <String, int>{};
@@ -425,12 +440,14 @@ ScoreDraft? decodeStaffReads(
       final measures = material.length == 1 ? material.first.count : 1;
       if (measures > 1) rests.add(RestRun(boxes.length, measures));
       for (var repeat = 0; repeat < measures; repeat++) {
+        triplets.addAll(_opticalTriplets(material, boxes.length));
         final tokens = <String>[];
         for (final e in material) {
           final index = boxes.length,
               x = e.x.clamp(l, r),
               u = x.clamp(0.0, 1.0) * (mids.length - 1),
               p = u.floor();
+          observed.add(e);
           final mid =
               mids[p] +
               (u - p) * (mids[math.min(p + 1, mids.length - 1)] - mids[p]);
@@ -457,6 +474,8 @@ ScoreDraft? decodeStaffReads(
               openSlur != null &&
               openSlur < index) {
             arcs.add(ScoreArc(openSlur, index, ArcKind.slur));
+            evidence[(openSlur, index)] =
+                (observed[openSlur].startSupport + e.stopSupport) / 2;
             openSlur = null;
           }
           if (e.slur.contains('slurStart')) openSlur = index;
@@ -467,6 +486,24 @@ ScoreDraft? decodeStaffReads(
       }
     }
     if (written.isNotEmpty) {
+      final local = arcs.where((a) => a.first >= rowStart).toList();
+      final endings = {for (final a in local) a.last: a};
+      final junctions = [
+        for (final a in local)
+          if (endings[a.first] case final before?) (before, a),
+      ];
+      if (gray != null &&
+          gray.length == w * h &&
+          unit * h >= 3 &&
+          (triplets.isNotEmpty || junctions.isNotEmpty)) {
+        final scan = _StaffInk(gray, w, h, unit * h, mids);
+        verified.addAll(
+          scan.separateJunctions(junctions, observed, boxes, evidence, h),
+        );
+        verified.addAll(
+          scan.readPhrases(triplets, observed, boxes, rowStart, evidence, h),
+        );
+      }
       lines.add(written.join(' '));
       staffRows.add((
         left: dividers.first,
@@ -477,6 +514,20 @@ ScoreDraft? decodeStaffReads(
     }
   }
   if (boxes.isEmpty) return null;
+  // The optical vocabulary supplies one curve symbol for phrase marks and
+  // ties. Only adjacent attacks with the same complete written pitch set
+  // can become one sustained event in the player.
+  ScoreArc classify(ScoreArc a) {
+    final left = observed[a.first], right = observed[a.last];
+    if (a.last == a.first + 1 &&
+        left.names.isNotEmpty &&
+        !left.names.contains('?') &&
+        left.pitchKey == right.pitchKey) {
+      return ScoreArc(a.first, a.last, ArcKind.tie);
+    }
+    return a;
+  }
+
   final draft = ScoreDraft(
     lines.join('\n'),
     '已按五线谱识读 ${lines.length} 行、${boxes.length} 个音符或休止。'
@@ -487,7 +538,14 @@ ScoreDraft? decodeStaffReads(
     signature.tonicName,
     {},
     true,
-    arcs,
+    _distinctPrintedArcs([
+      for (final a in arcs)
+        if (!verified.any(
+          (v) => (a.first - v.first).abs() <= 1 && (a.last - v.last).abs() <= 1,
+        ))
+          classify(a),
+      ...verified.map(classify),
+    ], evidence: evidence),
     rests,
     signature,
   );

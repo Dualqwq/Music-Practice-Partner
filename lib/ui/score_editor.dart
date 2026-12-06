@@ -269,6 +269,22 @@ class _ScoreEditorPageState extends State<ScoreEditorPage> {
     }
   }
 
+  Iterable<Offset> arcHandles(JianpuLine line, int base) sync* {
+    final arc = selectedArc;
+    if (arc == null) return;
+    final first = global(arc.start), last = global(arc.end);
+    if (first == null || last == null) return;
+    for (final curve in line.engraving.curves) {
+      if (curve.arc.first + base != first ||
+          curve.arc.last + base != last ||
+          curve.arc.kind != arc.kind) {
+        continue;
+      }
+      if (!curve.openStart) yield curve.start;
+      if (!curve.openEnd) yield curve.end;
+    }
+  }
+
   int? hit(Offset at, {bool nearest = false, bool symbolOnly = false}) {
     if (!scroll.hasClients || rows.isEmpty) return null;
     final y = at.dy + scroll.offset;
@@ -300,8 +316,10 @@ class _ScoreEditorPageState extends State<ScoreEditorPage> {
           tool == _Tool.arc &&
           arc != null &&
           (global(arc.start) == index || global(arc.end) == index) &&
-          (x - best.x).abs() < 12 &&
-          (local.dy - 17).abs() < 12;
+          arcHandles(
+            row.line,
+            offsets[row.page],
+          ).any((tip) => (tip - local).distance <= 12);
       if (!handle && !row.line.staffNoteTarget(best).contains(local)) {
         return null;
       }
@@ -966,21 +984,13 @@ class _ScoreEditorPageState extends State<ScoreEditorPage> {
                                         ),
                                         if (tool == _Tool.arc &&
                                             selectedArc != null)
-                                          for (final p in r.line.notes.where(
-                                            (p) =>
-                                                !p.glyph.mark.isHold &&
-                                                (base + p.glyph.mark.event ==
-                                                        global(
-                                                          selectedArc!.start,
-                                                        ) ||
-                                                    base + p.glyph.mark.event ==
-                                                        global(
-                                                          selectedArc!.end,
-                                                        )),
+                                          for (final tip in arcHandles(
+                                            r.line,
+                                            base,
                                           ))
                                             Positioned(
-                                              left: p.x - 4,
-                                              top: 13,
+                                              left: tip.dx - 4,
+                                              top: tip.dy - 4,
                                               child: IgnorePointer(
                                                 child: Container(
                                                   width: 8,

@@ -259,11 +259,11 @@ ScoreDraft _pairPrintedRows(
     draft.tonic,
     alternatives,
     draft.pixelChecked,
-    [
+    _distinctPrintedArcs([
       for (final arc in draft.arcs)
         if (first[arc.first] < last[arc.last])
           ScoreArc(first[arc.first], last[arc.last], arc.kind),
-    ],
+    ]),
     [for (final (start, count) in restRuns) RestRun(start, count)],
     draft.staff,
   );

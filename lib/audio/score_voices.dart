@@ -9,6 +9,9 @@ typedef _StaffSlot = ({List<String> notes, bool held, Ornament? ornament});
 class StaffVoices {
   const StaffVoices._(this._low, this._high);
   final _StaffSlot _low, _high;
+  ({List<String> notes, bool held, Ornament? ornament}) writtenPart({
+    required bool upper,
+  }) => upper ? _high : _low;
   Ornament? get displayOrnament => _high.ornament ?? _low.ornament;
 
   factory StaffVoices.parse(

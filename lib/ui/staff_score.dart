@@ -17,6 +17,21 @@ class NotationScope extends InheritedTheme {
 const _staffGap = 8.0;
 const _staffStem = 3.1 * _staffGap;
 
+int _accidentalSymbol(int alteration) => switch (alteration) {
+  -2 => 0xe264,
+  -1 => 0xe260,
+  1 => 0xe262,
+  2 => 0xe263,
+  _ => 0xe261,
+};
+
+int _ornamentSymbol(OrnamentKind kind) => switch (kind) {
+  OrnamentKind.trill => 0xe566,
+  OrnamentKind.turn => 0xe567,
+  OrnamentKind.mordent => 0xe56c,
+  OrnamentKind.lowerMordent => 0xe56d,
+};
+
 class StaffAccidentalIcon extends StatelessWidget {
   const StaffAccidentalIcon(this.sign, {super.key});
   final int sign;
@@ -31,11 +46,7 @@ class _AccidentalPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) => _musicSymbol(
     canvas,
-    sign == 0
-        ? 0xe261
-        : sign > 0
-        ? 0xe262
-        : 0xe260,
+    _accidentalSymbol(sign),
     size.width / 2,
     size.height / 2,
     ink,
@@ -47,35 +58,61 @@ class _AccidentalPainter extends CustomPainter {
 }
 
 double _staffY(int position) => (4 - position) * _staffGap / 2;
-({double top, double bottom}) _staffExtent(List<JianpuGlyph> notes, int lanes) {
-  var above = 37.0, below = 35.0;
+({double top, double bottom}) _staffExtent(
+  List<JianpuGlyph> notes, {
+  bool compact = false,
+}) {
+  var above = compact ? 27.0 : 37.0, below = compact ? 27.0 : 35.0;
   for (final n in notes) {
+    for (final grace in [...?n.ornament?.before, ...?n.ornament?.after]) {
+      final pitch = n.keySignature.writtenFromSource(
+        grace.midi,
+        n.tonic,
+        grace.spelling,
+      );
+      final dy = _staffY(pitch.degree - n.keySignature.bottomDegree);
+      above = math.max(above, 24 - dy);
+      below = math.max(below, dy + 6);
+    }
     for (final p in n.positions) {
-      above = math.max(above, -_staffY(p) + 26);
-      below = math.max(below, _staffY(p) + 22);
+      above = math.max(above, -_staffY(p) + (compact ? 9 : 26));
+      below = math.max(below, _staffY(p) + (compact ? 9 : 22));
     }
   }
-  return (top: above + 7 * lanes, bottom: below);
+  return (top: above, bottom: below);
 }
 
-({double base, int flags, int dots, bool triplet}) _staffDuration(
-  double beats,
-) {
-  for (final tuplet in [false, true]) {
+typedef _WrittenDuration = ({double base, int flags, int dots, bool triplet});
+
+// 1,536 subdivisions represent all the supported binary, dotted and triplet
+// durations exactly. Prefer an ordinary written duration for an ambiguous value.
+final _durationTable = () {
+  final values = <int, _WrittenDuration>{};
+  for (final triplet in [false, true]) {
     for (var exponent = -2; exponent <= 6; exponent++) {
       final base = math.pow(2.0, -exponent).toDouble();
       for (var dots = 0; dots <= 3; dots++) {
-        final exact = base * (2 - 1 / (1 << dots)) * (tuplet ? 2 / 3 : 1);
-        if ((beats - exact).abs() < .000001) {
-          return (
+        final beats = base * (2 - 1 / (1 << dots)) * (triplet ? 2 / 3 : 1);
+        values.putIfAbsent(
+          (beats * 1536).round(),
+          () => (
             base: base,
             flags: math.max(0, exponent),
             dots: dots,
-            triplet: tuplet,
-          );
-        }
+            triplet: triplet,
+          ),
+        );
       }
     }
+  }
+  return values;
+}();
+
+_WrittenDuration _staffDuration(double beats) {
+  final ticks = (beats * 1536).round();
+  if ((beats - ticks / 1536).abs() < .000001) {
+    final found = _durationTable[ticks];
+    if (found != null) return found;
   }
   return (base: beats, flags: 0, dots: 0, triplet: false);
 }
@@ -92,7 +129,12 @@ void _musicSymbol(
   final p = TextPainter(
     text: TextSpan(
       text: String.fromCharCode(char),
-      style: TextStyle(fontFamily: 'Bravura', fontSize: size, color: color),
+      style: TextStyle(
+        fontFamily: 'Leland',
+        fontFamilyFallback: const ['Bravura'],
+        fontSize: size,
+        color: color,
+      ),
     ),
     textDirection: TextDirection.ltr,
   )..layout();
@@ -111,6 +153,7 @@ void _paintStaff(
   Size size,
   JianpuLine line,
   bool Function(ScoreMark) selected,
+  bool showMeter,
 ) {
   final row = line.notes, sig = row.first.glyph.staff!, mid = line.y;
   final mini = row.length == 1 && row.first.bounds.left == 0;
@@ -138,8 +181,8 @@ void _paintStaff(
       mid + n * _staffGap,
       right,
       mid + n * _staffGap,
-      .75,
-      ink.withValues(alpha: .65),
+      .88,
+      ink.withValues(alpha: .88),
     );
   }
   final clefX = left + 2;
@@ -166,7 +209,7 @@ void _paintStaff(
     );
     xKey += 7;
   }
-  if (!mini) {
+  if (!mini && showMeter) {
     void meter(int value, double y) {
       final text = value.toString();
       var x = xKey + 3;
@@ -179,19 +222,7 @@ void _paintStaff(
     meter(sig.numerator, mid - _staffGap);
     meter(sig.denominator, mid + _staffGap);
   }
-  final stems =
-      <
-        ({
-          int i,
-          double x,
-          double start,
-          double end,
-          bool up,
-          int flags,
-          bool triplet,
-          Color color,
-        })
-      >[];
+  final engraving = line.engraving;
   final duration = [for (final p in row) _staffDuration(p.glyph.mark.beats)];
   for (var i = 0; i < row.length; i++) {
     final p = row[i],
@@ -200,7 +231,9 @@ void _paintStaff(
         x = p.x,
         c = selected(g.mark) ? sea : ink;
     double dotBaseline = mid - _staffGap / 2;
-    if (g.digit == '?') {
+    if (g.restCount > 1) {
+      _paintCountedRest(canvas, p, mid, c, staff: true);
+    } else if (g.digit == '?') {
       final question = TextPainter(
         text: TextSpan(
           text: '?',
@@ -231,13 +264,14 @@ void _paintStaff(
       );
     } else {
       final low = g.positions.first, high = g.positions.last;
-      final up = (low + high) / 2 < 4, whole = d.base >= 4;
+      final up = engraving.stems[p]?.up ?? ((low + high) / 2 < 4),
+          whole = d.base >= 4;
       final head = whole
           ? 0xe0a2
           : d.base >= 2
           ? 0xe0a3
           : 0xe0a4;
-      final halfWidth = whole ? 6.4 : 4.7;
+      final halfWidth = whole ? 5.97 : 5.20;
       for (var pos = -2; pos >= low; pos -= 2) {
         stroke(x - 8, mid + _staffY(pos), x + 8, mid + _staffY(pos), 1, c);
       }
@@ -260,13 +294,7 @@ void _paintStaff(
         if (alt != null) {
           _musicSymbol(
             canvas,
-            switch (alt) {
-              -2 => 0xe264,
-              -1 => 0xe260,
-              1 => 0xe262,
-              2 => 0xe263,
-              _ => 0xe261,
-            },
+            _accidentalSymbol(alt),
             x - 13 - 6.0 * signColumn,
             y,
             c,
@@ -276,21 +304,6 @@ void _paintStaff(
         }
       }
       dotBaseline = mid + _staffY(high) - (high.isEven ? _staffGap / 2 : 0);
-      if (!whole) {
-        final sx = x + (up ? halfWidth : -halfWidth);
-        final root = mid + _staffY(up ? low : high);
-        final tip = mid + _staffY(up ? high : low) + (up ? -1 : 1) * _staffStem;
-        stems.add((
-          i: i,
-          x: sx,
-          start: root,
-          end: tip,
-          up: up,
-          flags: d.flags,
-          triplet: d.triplet,
-          color: c,
-        ));
-      }
     }
     for (var j = 0; j < d.dots; j++) {
       canvas.drawCircle(
@@ -299,14 +312,63 @@ void _paintStaff(
         Paint()..color = c,
       );
     }
+    void graceNotes(List<GracePitch> graces, double firstX) {
+      for (var j = 0; j < graces.length; j++) {
+        final note = graces[j];
+        final pitch = sig.writtenFromSource(note.midi, g.tonic, note.spelling);
+        final pos = pitch.degree - sig.bottomDegree;
+        final gx = firstX + g.graceStep * j, gy = mid + _staffY(pos);
+        for (var ledger = -2; ledger >= pos; ledger -= 2) {
+          stroke(
+            gx - 5,
+            mid + _staffY(ledger),
+            gx + 5,
+            mid + _staffY(ledger),
+            .8,
+            c,
+          );
+        }
+        for (var ledger = 10; ledger <= pos; ledger += 2) {
+          stroke(
+            gx - 5,
+            mid + _staffY(ledger),
+            gx + 5,
+            mid + _staffY(ledger),
+            .8,
+            c,
+          );
+        }
+        if (pitch.accidental != sig.alteration(pitch.degree)) {
+          _musicSymbol(
+            canvas,
+            _accidentalSymbol(pitch.accidental),
+            gx - 9,
+            gy,
+            c,
+            size: 20,
+          );
+        }
+        _musicSymbol(canvas, 0xe0a4, gx, gy, c, size: 21, center: true);
+        stroke(gx + 3, gy, gx + 3, gy - 17, .9, c);
+        _musicSymbol(canvas, 0xe240, gx + 3, gy - 17, c, size: 20);
+        stroke(gx, gy - 7, gx + 7, gy - 13, .9, c);
+      }
+    }
+
+    if (g.ornament case final ornament?) {
+      graceNotes(ornament.before, p.bounds.left + 9);
+      graceNotes(ornament.after, x + 18);
+    }
     if (g.ornament?.kind case final k?) {
-      final code = switch (k) {
-        OrnamentKind.trill => 0xe566,
-        OrnamentKind.turn => 0xe567,
-        OrnamentKind.mordent => 0xe56c,
-        OrnamentKind.lowerMordent => 0xe56d,
-      };
-      _musicSymbol(canvas, code, x, mid - 27, c, size: 24, center: true);
+      _musicSymbol(
+        canvas,
+        _ornamentSymbol(k),
+        x,
+        mid - 27,
+        c,
+        size: 24,
+        center: true,
+      );
     }
     if (g.barAfter) {
       stroke(
@@ -319,141 +381,40 @@ void _paintStaff(
       );
     }
   }
-  for (var i = 0; i < stems.length;) {
-    final first = stems[i];
-    var end = i + 1;
-    while (first.flags > 0 && end < stems.length) {
-      final prev = stems[end - 1],
-          next = stems[end],
-          a = row[first.i].glyph,
-          b = row[next.i].glyph;
-      if (next.i != prev.i + 1 ||
-          next.flags == 0 ||
-          a.mark.measure != b.mark.measure ||
-          (a.beat + 1e-7).floor() != (b.beat + 1e-7).floor()) {
-        break;
-      }
-      end++;
-    }
-    final group = stems.sublist(i, end);
-    if (group.length == 1) {
-      stroke(first.x, first.start, first.x, first.end, 1.1, first.color);
-      if (first.flags > 0) {
-        _musicSymbol(
-          canvas,
-          0xe240 + 2 * (first.flags - 1).clamp(0, 5) + (first.up ? 0 : 1),
-          first.x,
-          first.end,
-          first.color,
-        );
-      }
-    } else {
-      final up = group.where((s) => s.up).length * 2 >= group.length;
-      final endpoints = [
-        for (final s in group)
-          mid +
-              _staffY(
-                up
-                    ? row[s.i].glyph.positions.last
-                    : row[s.i].glyph.positions.first,
-              ) +
-              (up ? -24 : 24),
-      ];
-      final tilt = (endpoints.last - endpoints.first).clamp(-5.0, 5.0);
-      final extent = up
-          ? endpoints.reduce(math.min)
-          : endpoints.reduce(math.max);
-      final dir = up ? 1.0 : -1.0;
-      double sx(int j) => row[group[j].i].x + dir * 4.7;
-      double tip(int j) => extent + tilt * (j / (group.length - 1) - .5);
-      for (var j = 0; j < group.length; j++) {
-        final s = group[j], g = row[s.i].glyph;
-        stroke(
-          sx(j),
-          mid + _staffY(up ? g.positions.first : g.positions.last),
-          sx(j),
-          tip(j),
-          1.1,
-          s.color,
-        );
-        for (var beam = 0; beam < s.flags; beam++) {
-          final dy = dir * beam * 4.0;
-          if (j + 1 < group.length && group[j + 1].flags > beam) {
-            stroke(
-              sx(j),
-              tip(j) + dy,
-              sx(j + 1),
-              tip(j + 1) + dy,
-              2.8,
-              s.color,
-            );
-          } else if (j == 0 || group[j - 1].flags <= beam) {
-            stroke(
-              sx(j),
-              tip(j) + dy,
-              sx(j) + (j == group.length - 1 ? -5 : 5),
-              tip(j) + dy,
-              2.8,
-              s.color,
-            );
-          }
+  for (final group in engraving.beams) {
+    for (var i = 0; i < group.length; i++) {
+      final s = group[i], c = selected(s.note.glyph.mark) ? sea : ink;
+      stroke(s.root.dx, s.root.dy, s.tip.dx, s.tip.dy, .8, c);
+      if (group.length == 1) {
+        if (s.flags > 0) {
+          _musicSymbol(
+            canvas,
+            0xe240 + 2 * (s.flags - 1).clamp(0, 5) + (s.up ? 0 : 1),
+            s.tip.dx - (s.up ? .4 : -.4),
+            s.tip.dy,
+            c,
+          );
         }
+        continue;
+      }
+      final dir = s.up ? 1.0 : -1.0;
+      for (var b = 0; b < s.flags; b++) {
+        final dy = dir * (b * 5.5 + 1.5), a = s.tip + Offset(0, dy);
+        Offset end;
+        if (i + 1 < group.length && group[i + 1].flags > b) {
+          end = group[i + 1].tip + Offset(0, dy);
+        } else if (i == 0 || group[i - 1].flags <= b) {
+          final other = i == group.length - 1 ? group[i - 1] : group[i + 1];
+          end =
+              a +
+              (other.tip - s.tip) *
+                  math.min(.45, 6 / (other.tip.dx - s.tip.dx).abs());
+        } else {
+          continue;
+        }
+        stroke(a.dx - .36, a.dy, end.dx + .36, end.dy, 3.9, c);
       }
     }
-    if (group.any((s) => s.triplet)) {
-      final x = (row[group.first.i].x + row[group.last.i].x) / 2;
-      _musicSymbol(
-        canvas,
-        0xe883,
-        x,
-        math.min(mid - 22, group.map((s) => s.end).reduce(math.min) - 5),
-        ink,
-        size: 25,
-        center: true,
-      );
-    }
-    i = end;
   }
-  // A duration split by a new bar is still one sounding event. Engrave a
-  // short incoming tie even when the previous head belongs to another row.
-  for (var i = 0; i < row.length; i++) {
-    final g = row[i].glyph;
-    if (!g.mark.isHold || g.positions.isEmpty) continue;
-    final end = row[i].x - 4;
-    final start = i == 0 ? math.max(left + 2, end - 17) : row[i - 1].x + 4;
-    final y = mid + _staffY(g.positions.first) + 6;
-    canvas.drawPath(
-      Path()
-        ..moveTo(start, y)
-        ..quadraticBezierTo((start + end) / 2, y + 8, end, y),
-      Paint()
-        ..color = ink
-        ..strokeWidth = 1.1
-        ..style = PaintingStyle.stroke,
-    );
-  }
-  for (final entry in line.arcs) {
-    final a = entry.arc;
-    final notes = row
-        .where(
-          (p) => p.glyph.mark.event >= a.first && p.glyph.mark.event <= a.last,
-        )
-        .toList();
-    if (notes.isEmpty) continue;
-    final x = a.first < row.first.glyph.mark.event
-        ? notes.first.bounds.left - 3
-        : notes.first.x;
-    final z = a.last > row.last.glyph.mark.event ? right : notes.last.x;
-    final y = 12.0 + entry.lane * 6;
-    if (z - x < 4) continue;
-    canvas.drawPath(
-      Path()
-        ..moveTo(x, y + 6)
-        ..quadraticBezierTo((x + z) / 2, y - 5, z, y + 6),
-      Paint()
-        ..color = ink
-        ..strokeWidth = 1.1
-        ..style = PaintingStyle.stroke,
-    );
-  }
+  engraving.paint(canvas);
 }

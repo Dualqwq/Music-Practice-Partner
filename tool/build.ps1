@@ -5,6 +5,7 @@ param(
     [switch]$Offline,
     [string]$TemporaryRoot = [IO.Path]::GetTempPath(),
     [string]$InnoCompiler,
+    [string]$OutputDirectory,
     [switch]$KeepStage
 )
 $ErrorActionPreference = 'Stop'
@@ -14,7 +15,7 @@ $stageParent = [IO.Path]::GetFullPath($TemporaryRoot)
 if ($stageParent -match '[^\x00-\x7f]') { throw 'Use -TemporaryRoot with an ASCII-only directory.' }
 $unique = 'xianyin-build-' + [guid]::NewGuid().ToString('N')
 $stage = Join-Path $stageParent $unique
-$dist = Join-Path $repo 'dist'
+$dist = if ($OutputDirectory) { [IO.Path]::GetFullPath($OutputDirectory) } else { Join-Path $repo 'dist' }
 New-Item -ItemType Directory -Path $stage,$dist -Force | Out-Null
 function Run-Flutter([string[]]$Arguments) {
     & flutter @Arguments
